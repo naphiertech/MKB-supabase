@@ -29,6 +29,11 @@ import { DeveloperOptionsBlocker } from './components/security/DeveloperOptionsB
 import { subscribeToMockLocationAlert } from './lib/foregroundTracking';
 import { triggerErrorHaptic } from './lib/nativeHaptics';
 import { pushToast } from './hooks/useToast';
+import {
+  isPageAllowed,
+  normalizePageKey,
+  resolveSafePage,
+} from './lib/users/modulePermissions';
 
 const pageVariants = PAGE_TRANSITION_VARIANTS;
 const RiderAttendance = lazy(() => import('./pages/RiderAttendance').then((module) => ({ default: module.RiderAttendance })));
@@ -115,9 +120,13 @@ export function App() {
   const latestMfaRequest = useRef(0);
   const getInitialPage = (): PageKey => {
     if (typeof window !== 'undefined') {
+      const paramPage = new URLSearchParams(window.location.search).get('page');
+      if (paramPage) {
+        return normalizePageKey(paramPage);
+      }
       const hash = window.location.hash.replace('#/', '').replace('#', '');
       if (hash) {
-        return hash as PageKey;
+        return normalizePageKey(hash);
       }
     }
     return 'dashboard';
@@ -135,6 +144,72 @@ export function App() {
 
   const [currentPage, setCurrentPage] = useState<PageKey>(getInitialPage());
   const [riderPage, setRiderPage] = useState<RiderPageKey>(getInitialRiderPage());
+  const lastDeniedKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!session || session.role === 'rider') return;
+    const dashRole = session.role as 'admin' | 'hr' | 'payroll';
+
+    const enforceUrlOrState = (requested: PageKey | string, notifyOnDeny: boolean) => {
+      const normalized = normalizePageKey(requested);
+      const allowed = isPageAllowed({
+        role: dashRole,
+        page: normalized,
+        isMainAdmin: session.isMainAdmin,
+        allowedModules: session.allowedModules,
+      });
+      const fallback = resolveSafePage({
+        role: dashRole,
+        requestedPage: normalized,
+        isMainAdmin: session.isMainAdmin,
+        allowedModules: session.allowedModules,
+      });
+      if (!allowed) {
+        setCurrentPage(fallback);
+        if (typeof window !== 'undefined') {
+          const params = new URLSearchParams(window.location.search);
+          if (params.has('page') || window.location.hash) {
+            params.delete('page');
+            const nextSearch = params.toString();
+            const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}#/${fallback}`;
+            window.history.replaceState(null, '', nextUrl);
+          }
+        }
+        const denialToken = `${session.id}:${normalized}`;
+        if (notifyOnDeny && lastDeniedKeyRef.current !== denialToken) {
+          lastDeniedKeyRef.current = denialToken;
+          pushToast({
+            title: 'Access restricted',
+            description: 'You do not have permission to access this module.',
+            tone: 'warning',
+          });
+        }
+      }
+    };
+
+    enforceUrlOrState(currentPage, currentPage !== 'dashboard');
+
+    const handleHashChange = () => {
+      const hash = window.location.hash.replace('#/', '').replace('#', '');
+      if (!hash) return;
+      const target = normalizePageKey(hash);
+      if (
+        isPageAllowed({
+          role: dashRole,
+          page: target,
+          isMainAdmin: session.isMainAdmin,
+          allowedModules: session.allowedModules,
+        })
+      ) {
+        setCurrentPage(target);
+      } else {
+        enforceUrlOrState(target, true);
+      }
+    };
+
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, [session, currentPage]);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [helpTab, setHelpTab] = useState<HelpTab>('guide');
@@ -344,18 +419,13 @@ export function App() {
     }
   }, [currentPage, isPasswordRecovery, riderPage, session]);
 
-  // Listen for hash changes (e.g. browser back/forward buttons)
+  // Listen for hash changes on rider navigation (staff hash changes are guarded above)
   useEffect(() => {
-    if (isPasswordRecovery) return;
+    if (isPasswordRecovery || session?.role !== 'rider') return;
     const handleHashChange = () => {
       const hash = window.location.hash.replace('#/', '').replace('#', '');
       if (!hash) return;
-
-      if (session?.role === 'rider') {
-        setRiderPage((prev) => (prev !== hash ? (hash as RiderPageKey) : prev));
-      } else {
-        setCurrentPage((prev) => (prev !== hash ? (hash as PageKey) : prev));
-      }
+      setRiderPage((prev) => (prev !== hash ? (hash as RiderPageKey) : prev));
     };
 
     window.addEventListener('hashchange', handleHashChange);
@@ -585,80 +655,63 @@ export function App() {
   }
 
   const dashRole = role as 'admin' | 'hr' | 'payroll';
-  // Guards: scope each role to its allowed pages with route key normalization
-  function safePageFor(r: 'admin' | 'hr' | 'payroll', p: PageKey): PageKey {
-    const normalized = (p as string).replace(/-/g, '_') as PageKey;
-    if (normalized === 'settings') return 'settings';
-    if (r === 'admin') {
-      const allowed: PageKey[] = [
-        'dashboard',
-        'monitoring',
-        'geofence',
-        'hubs',
-        'attendance',
-        'attendance_policy',
-        'reports',
-        'users',
-        'rider_assignments',
-        'rider_scheduling',
-        'leave_absence',
-        'reviews',
-        'payroll',
-        'payroll_history',
-        'payroll_adjustments',
-        'parcel_rates',
-        'notifications',
-        'audit_logs',
-        'fms_import',
-        'daily_parcels',
-        'parcel_history'
-      ];
-      return allowed.includes(normalized) ? normalized : 'dashboard';
-    }
-    if (r === 'hr') {
-      const allowed: PageKey[] = [
-        'dashboard',
-        'monitoring',
-        'attendance',
-        'attendance_policy',
-        'reports',
-        'reviews',
-        'users',
-        'rider_assignments',
-        'rider_scheduling',
-        'leave_absence',
-        'payroll',
-        'payroll_history',
-        'payroll_adjustments',
-        'parcel_rates',
-        'notifications',
-        'audit_logs',
-        'fms_import',
-        'daily_parcels',
-        'parcel_history'
-      ];
+  const safePage = resolveSafePage({
+    role: dashRole,
+    requestedPage: currentPage,
+    isMainAdmin: session?.isMainAdmin,
+    allowedModules: session?.allowedModules,
+  });
 
-      return allowed.includes(normalized) ? normalized : 'dashboard';
+  function navigateWithGuard(requested: PageKey) {
+    const normalized = normalizePageKey(requested);
+    if (
+      !isPageAllowed({
+        role: dashRole,
+        page: normalized,
+        isMainAdmin: session?.isMainAdmin,
+        allowedModules: session?.allowedModules,
+      })
+    ) {
+      pushToast({
+        title: 'Access restricted',
+        description: 'This module is not enabled for your account.',
+        tone: 'warning',
+      });
+      setCurrentPage(safePage);
+      setMobileNavOpen(false);
+      return;
     }
-    // payroll
-    const allowed: PageKey[] = ['dashboard', 'computation', 'payroll_history', 'payroll_adjustments', 'reports', 'parcel_history', 'attendance_policy', 'parcel_rates', 'notifications'];
-    return allowed.includes(normalized) ? normalized : 'dashboard';
+    setCurrentPage(normalized);
+    setMobileNavOpen(false);
   }
-  const safePage = safePageFor(dashRole, currentPage);
+
   function handleHrNavigate(
     page: 'monitoring' | 'attendance' | 'reports',
     _params?: Record<string, string>) {
-    setCurrentPage(page);
-    setMobileNavOpen(false);
+    navigateWithGuard(page);
   }
   function handleNavigate(p: PageKey) {
-    setCurrentPage(p);
-    setMobileNavOpen(false);
+    navigateWithGuard(p);
   }
 
   function handleManageAssignment(riderId: string) {
+    if (
+      !isPageAllowed({
+        role: dashRole,
+        page: 'rider_assignments',
+        isMainAdmin: session?.isMainAdmin,
+        allowedModules: session?.allowedModules,
+      })
+    ) {
+      pushToast({
+        title: 'Access restricted',
+        description: 'Rider Assignments is not enabled for your account.',
+        tone: 'warning',
+      });
+      return;
+    }
     window.sessionStorage.setItem('mkb.assignment.focus', riderId);
-    handleNavigate('rider_assignments');
+    navigateWithGuard('rider_assignments');
   }
 
 
@@ -668,6 +721,8 @@ export function App() {
         current={safePage}
         onNavigate={handleNavigate}
         role={dashRole}
+        allowedModules={session?.allowedModules}
+        isMainAdmin={session?.isMainAdmin}
         user={{
           name: user.name,
           email: user.email,
@@ -690,6 +745,8 @@ export function App() {
           onMarkAsRead={markAsRead}
           onMarkAllAsRead={markAllAsRead}
           role={dashRole}
+          allowedModules={session?.allowedModules}
+          isMainAdmin={session?.isMainAdmin}
           onMenuClick={() => setMobileNavOpen(true)}
           onNavigate={handleNavigate} />
 

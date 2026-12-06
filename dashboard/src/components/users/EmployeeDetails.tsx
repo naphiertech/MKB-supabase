@@ -20,6 +20,9 @@ import {
   RotateCcw
 } from 'lucide-react';
 import type { AppUser, Zone } from '../../services/types';
+import type { Hub } from '../../services/hubs/hubService';
+import type { SidebarRole } from '../common/sidebar/sidebarNavigation';
+import { getDefaultModulesForRole, resolveEffectiveAllowedModules } from '../../lib/users/modulePermissions';
 import { listAttendanceContext, type AttendanceContextLog } from '../../services/attendance/attendanceContextService';
 import { exportEmployeeProfileCard, exportEmployeeDTR } from '../../lib/exports/employeeExport';
 import { useAuth } from '../../hooks/useAuth';
@@ -38,15 +41,21 @@ function formatTimeString(dateStr: string | null): string {
   return isNaN(d.getTime()) ? '—' : d.toTimeString().slice(0, 5);
 }
 
+function displayOrNotProvided(value?: string | null): string {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : 'Not Provided';
+}
+
 interface EmployeeDetailsProps {
   user: AppUser;
   zones: Zone[];
+  hubs?: Hub[];
   onClose: () => void;
   onEdit: () => void;
   onManageAssignment?: (riderId: string) => void;
 }
 
-export function EmployeeDetails({ user, zones, onClose, onEdit, onManageAssignment }: EmployeeDetailsProps) {
+export function EmployeeDetails({ user, zones, hubs = [], onClose, onEdit, onManageAssignment }: EmployeeDetailsProps) {
   const { session } = useAuth();
   const isRider = user.role === 'rider';
   const canViewDocuments = session?.role === 'admin' || session?.role === 'hr';
@@ -127,12 +136,12 @@ export function EmployeeDetails({ user, zones, onClose, onEdit, onManageAssignme
   }, [user.zoneId, zones]);
 
   const tenure = useMemo(() => {
-    if (!user.dateOfHire) return 'Not set';
+    if (!user.dateOfHire) return 'Not Provided';
     const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(user.dateOfHire);
     const start = match
       ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
       : new Date(user.dateOfHire);
-    if (isNaN(start.getTime())) return 'Not set';
+    if (isNaN(start.getTime())) return 'Not Provided';
     const nowRaw = new Date();
     const now = new Date(nowRaw.getFullYear(), nowRaw.getMonth(), nowRaw.getDate());
     const startDay = new Date(start.getFullYear(), start.getMonth(), start.getDate());
@@ -162,7 +171,7 @@ export function EmployeeDetails({ user, zones, onClose, onEdit, onManageAssignme
   }, [user.dateOfHire]);
 
   const formattedHireDate = useMemo(() => {
-    if (!user.dateOfHire) return '—';
+    if (!user.dateOfHire) return 'Not Provided';
     const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(user.dateOfHire);
     const d = match
       ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
@@ -170,6 +179,43 @@ export function EmployeeDetails({ user, zones, onClose, onEdit, onManageAssignme
     if (isNaN(d.getTime())) return user.dateOfHire;
     return d.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
   }, [user.dateOfHire]);
+
+  const assignedHubLabel = useMemo(() => {
+    if (isRider) {
+      if (assignment?.operationalHubName) return assignment.operationalHubName;
+      if (user.hubId) return hubs.find((h) => h.id === user.hubId)?.name ?? 'Assigned Hub';
+      return 'Not Provided';
+    }
+    if (user.isMainAdmin || user.hubAccessScope === 'global') {
+      return 'Global — All Hubs';
+    }
+    const ids = user.authorizedHubIds ?? [];
+    if (ids.length === 0) return 'Not Provided';
+    const names = ids
+      .map((id) => hubs.find((h) => h.id === id)?.name)
+      .filter((name): name is string => Boolean(name));
+    return names.length > 0 ? names.join(', ') : `${ids.length} Assigned Hub${ids.length === 1 ? '' : 's'}`;
+  }, [assignment?.operationalHubName, hubs, isRider, user.authorizedHubIds, user.hubAccessScope, user.hubId, user.isMainAdmin]);
+
+  const staffModuleSummary = useMemo(() => {
+    if (isRider) return null;
+    const staffRole = (user.role === 'admin' || user.role === 'hr' || user.role === 'payroll'
+      ? user.role
+      : 'admin') as SidebarRole;
+    const roleDefaults = getDefaultModulesForRole(staffRole);
+    const effective = resolveEffectiveAllowedModules({
+      role: staffRole,
+      isMainAdmin: user.isMainAdmin,
+      allowedModules: user.allowedModules,
+    });
+    const enabledCount = roleDefaults.filter((key) => effective.has(key)).length;
+    return {
+      enabledCount,
+      totalCount: roleDefaults.length,
+      isMainAdmin: Boolean(user.isMainAdmin),
+      isFullRole: Boolean(user.isMainAdmin) || user.allowedModules == null || enabledCount === roleDefaults.length,
+    };
+  }, [isRider, user.allowedModules, user.isMainAdmin, user.role]);
 
   const formattedLastLogin = useMemo(() => {
     if (!user.lastLogin) return 'Never';
@@ -359,28 +405,35 @@ export function EmployeeDetails({ user, zones, onClose, onEdit, onManageAssignme
 
               <h2 className="text-lg font-bold text-foreground">{user.name}</h2>
               <p className="text-xs text-muted-foreground capitalize mt-0.5 font-medium">
-                {user.role} &bull; {user.employmentType || 'Not Set'}
+                {user.role} &bull; {displayOrNotProvided(user.employmentType)}
               </p>
 
               {/* Basic Quick Stats */}
               <div className="w-full space-y-3.5 border-t border-border/60 pt-5 mt-5 text-xs text-muted-foreground">
-                <div className="flex justify-between items-center py-0.5">
-                  <span>Employee ID</span>
-                  <span className="font-mono font-bold text-foreground bg-panel-bg px-2 py-0.5 border border-border rounded">
-                    {user.mkbRiderId || '—'}
-                  </span>
-                </div>
+                {isRider ? (
+                  <div className="flex justify-between items-center py-0.5">
+                    <span>Employee ID</span>
+                    <span className="font-mono font-bold text-foreground bg-panel-bg px-2 py-0.5 border border-border rounded">
+                      {displayOrNotProvided(user.mkbRiderId)}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex justify-between items-center py-0.5 gap-2">
+                    <span className="shrink-0">Assigned Branch</span>
+                    <span className="text-right font-semibold text-foreground">{assignedHubLabel}</span>
+                  </div>
+                )}
                 <div className="flex justify-between items-center py-0.5">
                   <span>Date Joined</span>
                   <span className="font-semibold text-foreground">{formattedHireDate}</span>
                 </div>
                 <div className="flex justify-between items-center py-0.5">
                   <span>Email address</span>
-                  <span className="text-wrap-safe max-w-[65%] text-right font-semibold text-foreground">{user.email}</span>
+                  <span className="text-wrap-safe max-w-[65%] text-right font-semibold text-foreground">{displayOrNotProvided(user.email)}</span>
                 </div>
                 <div className="flex justify-between items-center py-0.5">
                   <span>Phone Number</span>
-                  <span className="font-mono font-semibold text-foreground">{user.contact || '—'}</span>
+                  <span className="font-mono font-semibold text-foreground">{displayOrNotProvided(user.contact)}</span>
                 </div>
               </div>
 
@@ -392,14 +445,24 @@ export function EmployeeDetails({ user, zones, onClose, onEdit, onManageAssignme
                 >
                   <Mail className="w-3.5 h-3.5 text-primary" /> Email
                 </a>
-                <a
-                  href={`https://wa.me/${cleanContactNumber || '639000000000'}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex items-center justify-center gap-1.5 h-9 rounded-lg border border-border bg-panel-bg text-xs text-foreground font-semibold hover:bg-border/40 transition text-center"
-                >
-                  <MessageCircle className="w-3.5 h-3.5 text-emerald-500" /> WhatsApp
-                </a>
+                {cleanContactNumber ? (
+                  <a
+                    href={`https://wa.me/${cleanContactNumber}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center justify-center gap-1.5 h-9 rounded-lg border border-border bg-panel-bg text-xs text-foreground font-semibold hover:bg-border/40 transition text-center"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5 text-emerald-500" /> WhatsApp
+                  </a>
+                ) : (
+                  <span
+                    aria-disabled="true"
+                    title="Phone number not provided"
+                    className="flex items-center justify-center gap-1.5 h-9 rounded-lg border border-border bg-panel-bg/60 text-xs text-muted-foreground font-semibold cursor-not-allowed text-center"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5 text-muted-foreground" /> WhatsApp
+                  </span>
+                )}
               </div>
             </div>
 
@@ -425,48 +488,75 @@ export function EmployeeDetails({ user, zones, onClose, onEdit, onManageAssignme
                   )}
                 </div>
 
-                <div className="flex items-center justify-between p-2 bg-panel-bg rounded-lg border border-border text-xs">
-                  <div className="flex items-center gap-2">
-                    <Shield className="w-4 h-4 text-primary shrink-0" />
-                    <div>
-                      <div className="font-bold text-foreground">License &amp; Vehicle Info</div>
-                      <div className="text-[9px] text-muted-foreground">
-                        {isRider 
-                          ? (user.vehiclePlateNumber ? `Plate: ${user.vehiclePlateNumber}` : 'Pending Plate') 
-                          : 'Not required'
-                        }
+                {isRider ? (
+                  <>
+                    <div className="flex items-center justify-between p-2 bg-panel-bg rounded-lg border border-border text-xs">
+                      <div className="flex items-center gap-2">
+                        <Shield className="w-4 h-4 text-primary shrink-0" />
+                        <div>
+                          <div className="font-bold text-foreground">License &amp; Vehicle Info</div>
+                          <div className="text-[9px] text-muted-foreground">
+                            {user.vehiclePlateNumber ? `Plate: ${user.vehiclePlateNumber}` : 'Pending Plate'}
+                          </div>
+                        </div>
                       </div>
+                      {user.vehiclePlateNumber ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                      )}
                     </div>
-                  </div>
-                  {isRider ? (
-                    user.vehiclePlateNumber ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                    ) : (
-                      <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
-                    )
-                  ) : (
-                    <span className="text-[10px] text-muted-foreground font-bold">N/A</span>
-                  )}
-                </div>
 
-                <div className="flex items-center justify-between p-2 bg-panel-bg rounded-lg border border-border text-xs">
-                  <div className="flex items-center gap-2">
-                    <Lock className="w-4 h-4 text-primary shrink-0" />
-                    <div>
-                      <div className="font-bold text-foreground">Biometric Face Scan</div>
-                      <div className="text-[9px] text-muted-foreground">
-                        {user.faceImage ? 'Registered Face Key' : 'Pending Enrolment'}
+                    <div className="flex items-center justify-between p-2 bg-panel-bg rounded-lg border border-border text-xs">
+                      <div className="flex items-center gap-2">
+                        <Lock className="w-4 h-4 text-primary shrink-0" />
+                        <div>
+                          <div className="font-bold text-foreground">Biometric Face Scan</div>
+                          <div className="text-[9px] text-muted-foreground">
+                            {user.faceImage ? 'Registered Face Key' : 'Pending Enrolment'}
+                          </div>
+                        </div>
                       </div>
+                      {user.faceImage ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                      )}
                     </div>
-                  </div>
-                  {user.faceImage ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                  ) : isRider ? (
-                    <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
-                  ) : (
-                    <span className="text-[10px] text-muted-foreground font-bold">N/A</span>
-                  )}
-                </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between p-2 bg-panel-bg rounded-lg border border-border text-xs">
+                      <div className="flex items-center gap-2">
+                        <MapPin className="w-4 h-4 text-primary shrink-0" />
+                        <div>
+                          <div className="font-bold text-foreground">Branch Assignment</div>
+                          <div className="text-[9px] text-muted-foreground">{assignedHubLabel}</div>
+                        </div>
+                      </div>
+                      {assignedHubLabel !== 'Not Provided' ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between p-2 bg-panel-bg rounded-lg border border-border text-xs">
+                      <div className="flex items-center gap-2">
+                        <Shield className="w-4 h-4 text-primary shrink-0" />
+                        <div>
+                          <div className="font-bold text-foreground">System Access</div>
+                          <div className="text-[9px] text-muted-foreground">
+                            {staffModuleSummary?.isMainAdmin
+                              ? 'Main Admin — Full Access'
+                              : `${staffModuleSummary?.enabledCount ?? 0} / ${staffModuleSummary?.totalCount ?? 0} modules enabled`}
+                          </div>
+                        </div>
+                      </div>
+                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                    </div>
+                  </>
+                )}
 
                 {isRider && (
                   <div className="flex flex-col p-2.5 bg-panel-bg rounded-lg border border-border text-xs gap-2">
@@ -520,7 +610,11 @@ export function EmployeeDetails({ user, zones, onClose, onEdit, onManageAssignme
             <div className="bg-white rounded-xl border border-border p-5 shadow-sm flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-bold text-foreground">Employment Details</h3>
-                <p className="text-[11px] text-muted-foreground mt-0.5">Rider logistics profile metadata and geofence assignments.</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  {isRider
+                    ? 'Rider logistics profile metadata and geofence assignments.'
+                    : 'Staff account overview, hub access scope, and module permissions.'}
+                </p>
               </div>
               <span className="text-xs bg-accent border border-primary/15 text-accent-foreground font-bold px-2.5 py-1 rounded-full">
                 Tenure: {tenure}
@@ -594,7 +688,7 @@ export function EmployeeDetails({ user, zones, onClose, onEdit, onManageAssignme
                   </div>
                   <div>
                     <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">Employment Type</span>
-                    <span className="font-semibold text-foreground capitalize">{user.employmentType || 'Not Set'}</span>
+                    <span className="font-semibold text-foreground capitalize">{displayOrNotProvided(user.employmentType)}</span>
                   </div>
                   <div>
                     <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">Date of Hire</span>
@@ -610,10 +704,39 @@ export function EmployeeDetails({ user, zones, onClose, onEdit, onManageAssignme
                   <span className="text-xs font-bold text-accent-foreground uppercase tracking-wider">Operational Area</span>
                 </div>
                 <div className="space-y-3.5 text-xs">
-                  <div>
-                    <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">Assigned Zone</span>
-                    <span className="font-semibold text-foreground">{zoneName}</span>
-                  </div>
+                  {isRider ? (
+                    <>
+                      <div>
+                        <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">Assigned Zone</span>
+                        <span className="font-semibold text-foreground">{zoneName}</span>
+                      </div>
+                      <div>
+                        <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">Assigned Branch / Hub</span>
+                        <span className="font-semibold text-foreground">{assignedHubLabel}</span>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div>
+                        <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">Hub Access Scope</span>
+                        <span className="font-semibold text-foreground">
+                          {user.isMainAdmin || user.hubAccessScope === 'global' ? 'Global (All Hubs)' : 'Assigned Hubs Only'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">Assigned Branch / Hub</span>
+                        <span className="font-semibold text-foreground">{assignedHubLabel}</span>
+                      </div>
+                      <div>
+                        <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">Module Access</span>
+                        <span className="font-semibold text-foreground">
+                          {staffModuleSummary?.isMainAdmin
+                            ? `Main Admin — All ${staffModuleSummary.totalCount} modules`
+                            : `${staffModuleSummary?.enabledCount ?? 0} / ${staffModuleSummary?.totalCount ?? 0} modules enabled`}
+                        </span>
+                      </div>
+                    </>
+                  )}
                   <div>
                     <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">Last Activity</span>
                     <span className="font-semibold text-foreground">{formattedLastLogin}</span>
@@ -652,23 +775,23 @@ export function EmployeeDetails({ user, zones, onClose, onEdit, onManageAssignme
                 <div className="grid grid-cols-2 md:grid-cols-3 gap-4 text-xs">
                   <div>
                     <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">Street Address</span>
-                    <span className="font-semibold text-foreground">{user.streetAddress || '—'}</span>
+                    <span className="font-semibold text-foreground">{displayOrNotProvided(user.streetAddress)}</span>
                   </div>
                   <div>
                     <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">Barangay</span>
-                    <span className="font-semibold text-foreground">{user.barangay || '—'}</span>
+                    <span className="font-semibold text-foreground">{displayOrNotProvided(user.barangay)}</span>
                   </div>
                   <div>
                     <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">City</span>
-                    <span className="font-semibold text-foreground">{user.city || '—'}</span>
+                    <span className="font-semibold text-foreground">{displayOrNotProvided(user.city)}</span>
                   </div>
                   <div>
                     <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">Province</span>
-                    <span className="font-semibold text-foreground">{user.province || '—'}</span>
+                    <span className="font-semibold text-foreground">{displayOrNotProvided(user.province)}</span>
                   </div>
                   <div>
                     <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">Zip Code</span>
-                    <span className="font-semibold text-foreground">{user.zipCode || '—'}</span>
+                    <span className="font-semibold text-foreground">{displayOrNotProvided(user.zipCode)}</span>
                   </div>
                 </div>
               </div>
@@ -683,12 +806,12 @@ export function EmployeeDetails({ user, zones, onClose, onEdit, onManageAssignme
                   <div className="space-y-3.5 text-xs">
                     <div>
                       <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">Vehicle Type</span>
-                      <span className="font-semibold text-foreground capitalize">{user.vehicleType || 'Not Specified'}</span>
+                      <span className="font-semibold text-foreground capitalize">{displayOrNotProvided(user.vehicleType)}</span>
                     </div>
                     <div>
                       <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">License Plate Number</span>
                       <span className="font-mono font-bold text-foreground bg-panel-bg border border-border px-2 py-0.5 rounded inline-block">
-                        {user.vehiclePlateNumber || '—'}
+                        {displayOrNotProvided(user.vehiclePlateNumber)}
                       </span>
                     </div>
                   </div>
@@ -704,11 +827,11 @@ export function EmployeeDetails({ user, zones, onClose, onEdit, onManageAssignme
                 <div className="space-y-3.5 text-xs">
                   <div>
                     <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">Contact Person</span>
-                    <span className="font-semibold text-foreground">{user.emergencyContactName || '—'}</span>
+                    <span className="font-semibold text-foreground">{displayOrNotProvided(user.emergencyContactName)}</span>
                   </div>
                   <div>
                     <span className="text-muted-foreground block text-[10px] uppercase font-bold tracking-wider">Phone Number</span>
-                    <span className="font-mono font-semibold text-foreground">{user.emergencyContactPhone || '—'}</span>
+                    <span className="font-mono font-semibold text-foreground">{displayOrNotProvided(user.emergencyContactPhone)}</span>
                   </div>
                 </div>
               </div>

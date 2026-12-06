@@ -300,13 +300,15 @@ export function ParcelHistorySkeleton() {
 
 export function PayrollHistorySkeleton() {
   return (
-    <SkeletonPage className="space-y-5" label="Loading Payroll History">
-      <div className="ui-toolbar flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-wrap gap-2"><SkeletonBlock className="h-6 w-32 rounded-md" /><SkeletonBlock className="h-6 w-44 rounded-md" /></div>
-        <SkeletonBlock className="h-8 w-32 rounded-lg" />
-      </div>
-
+    <SkeletonPage className="space-y-4" label="Loading Payroll History">
       <div className="rounded-xl border border-border bg-white p-4 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3 mb-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <SkeletonBlock className="h-5 w-36 rounded-md" />
+            <SkeletonBlock className="h-3.5 w-32" />
+          </div>
+          <SkeletonBlock className="h-8 w-28 rounded-lg" />
+        </div>
         <div className="grid grid-cols-1 gap-4 divide-y divide-border sm:grid-cols-2 md:grid-cols-4 md:divide-x md:divide-y-0">
           {Array.from({ length: 4 }).map((_, index) => (
             <div key={index} className="space-y-2 pt-3 first:pt-0 md:pl-4 md:pt-0 md:first:pl-0"><SkeletonBlock className="h-2.5 w-28" /><SkeletonBlock className="h-5 w-36 max-w-full" /></div>
@@ -319,7 +321,7 @@ export function PayrollHistorySkeleton() {
           <div className="flex gap-1 overflow-hidden rounded-lg border border-border bg-panel-bg p-0.5">{[144, 172, 126].map((width) => <SkeletonBlock key={width} className="h-8 shrink-0 rounded-md" style={{ width }} />)}</div>
           <SkeletonBlock className="h-9 w-full rounded-lg lg:w-72" />
         </div>
-        <div className="flex flex-wrap gap-2 border-t border-border pt-3"><SkeletonBlock className="h-8 w-24" /><SkeletonBlock className="h-8 w-44" /><SkeletonBlock className="h-8 w-28" /><SkeletonBlock className="h-8 w-32" /></div>
+        <div className="flex flex-wrap gap-2 border-t border-border pt-2.5"><SkeletonBlock className="h-9 w-20" /><SkeletonBlock className="h-9 w-44" /><SkeletonBlock className="h-9 w-32" /><SkeletonBlock className="h-9 w-40" /></div>
       </div>
 
       <div className="space-y-3">

@@ -6,8 +6,11 @@ import {
   ChevronRight,
   Phone,
   MessageSquare,
-  Flag } from
-'lucide-react';
+  Flag,
+  Search,
+  X,
+  Route,
+} from 'lucide-react';
 import { useRealtimeLocation } from '../hooks/useRealtimeLocation';
 import { useRiderZone } from '../context/RiderZoneContext';
 import { LiveMonitoringMap } from '../components/maps/LiveMonitoringMap';
@@ -17,16 +20,51 @@ import { RouteTrailMap } from '../components/maps/RouteTrailMap';
 import { Modal } from '../components/common/Modal';
 import { pushToast } from '../hooks/useToast';
 import { createLiveMonitoringManualFlag, phoneHref } from '../services/monitoring/liveMonitoringActions';
-import { 
-  getRouteForRider, 
+import {
+  getRouteForRider,
   computeRouteStats,
   RoutePoint,
-  RouteStats
+  RouteStats,
 } from '../services/monitoring/routeService';
+import {
+  deriveMonitoringState,
+  hasRiderCoords,
+  isRiderFresh,
+  type MonitoringStatusFilter,
+  type RiderTrackingBucket,
+} from '../lib/monitoring/liveMonitoringModel';
 
 interface LiveMonitoringProps {
   onlineUserIds?: string[];
 }
+
+const BUCKET_META: Record<RiderTrackingBucket, { ring: string; badge: string; label: string }> = {
+  violation: {
+    ring: 'ring-red-500/70',
+    badge: 'bg-red-50 text-red-700 border-red-200',
+    label: 'Violation',
+  },
+  active: {
+    ring: 'ring-emerald-500/70',
+    badge: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    label: 'Live',
+  },
+  idle: {
+    ring: 'ring-amber-500/70',
+    badge: 'bg-amber-50 text-amber-700 border-amber-200',
+    label: 'Idle',
+  },
+  stale: {
+    ring: 'ring-slate-300',
+    badge: 'bg-slate-100 text-slate-600 border-slate-200',
+    label: 'Stale',
+  },
+  no_gps: {
+    ring: 'ring-slate-200',
+    badge: 'bg-slate-50 text-slate-500 border-slate-200',
+    label: 'No GPS',
+  },
+};
 
 export function LiveMonitoring({ onlineUserIds = [] }: LiveMonitoringProps) {
   const { riders, violations } = useRealtimeLocation();
@@ -34,12 +72,14 @@ export function LiveMonitoring({ onlineUserIds = [] }: LiveMonitoringProps) {
     () => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
   );
   const [zoneFilter, setZoneFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<MonitoringStatusFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [focusRiderId, setFocusRiderId] = useState<string | null>(null);
-  
+
   const [selectedRiderRoute, setSelectedRiderRoute] = useState<RoutePoint[]>([]);
   const [selectedRiderStats, setSelectedRiderStats] = useState<RouteStats | null>(null);
   const [routeDrawerOpen, setRouteDrawerOpen] = useState(false);
+  const [routeLoading, setRouteLoading] = useState(false);
   const [isRouteFullscreen, setIsRouteFullscreen] = useState(false);
   const [flagModalOpen, setFlagModalOpen] = useState(false);
   const [flagReason, setFlagReason] = useState('');
@@ -48,30 +88,66 @@ export function LiveMonitoring({ onlineUserIds = [] }: LiveMonitoringProps) {
   const { zones: zonesList } = useRiderZone();
 
   const now = useNow();
-  const filtered = useMemo(() => {
-    return riders.filter((r) => {
-      if (zoneFilter !== 'all' && r.zoneId !== zoneFilter) return false;
-      if (statusFilter === 'all') return true;
-      const hasCoords = r.lat !== 0 || r.lng !== 0;
-      const isFresh = hasCoords && Boolean(r.lastPing && now - r.lastPing <= 120_000);
-      if (statusFilter === 'stale') return !isFresh;
-      if (statusFilter === 'active') return isFresh && r.status === 'active';
-      if (statusFilter === 'idle') return isFresh && r.status === 'idle';
-      if (statusFilter === 'violation') return isFresh && r.status === 'violation';
-      return r.status === statusFilter;
-    });
-  }, [riders, zoneFilter, statusFilter, now]);
-  const focused = riders.find((r) => r.id === focusRiderId);
-  const focusedZone = focused ?
-  zonesList.find((z) => z.id === focused.zoneId) :
-  null;
+  const { filteredEntries, filteredRiders, counts, zoneOptions } = useMemo(
+    () =>
+      deriveMonitoringState({
+        riders,
+        zones: zonesList,
+        zoneFilter,
+        statusFilter,
+        searchQuery,
+        now,
+      }),
+    [riders, zonesList, zoneFilter, statusFilter, searchQuery, now],
+  );
 
-  const handleRiderClick = async (riderId: string) => {
+  const hasActiveFilters = zoneFilter !== 'all' || statusFilter !== 'all' || searchQuery.trim() !== '';
+  const focused = riders.find((r) => r.id === focusRiderId);
+  const focusedZone = focused ? zonesList.find((z) => z.id === focused.zoneId) : null;
+
+  const resetFilters = () => {
+    setZoneFilter('all');
+    setStatusFilter('all');
+    setSearchQuery('');
+  };
+
+  const handleSelectRider = (riderId: string) => {
+    if (focusRiderId !== riderId) {
+      setRouteDrawerOpen(false);
+      setIsRouteFullscreen(false);
+      setSelectedRiderRoute([]);
+      setSelectedRiderStats(null);
+    }
     setFocusRiderId(riderId);
-    const points = await getRouteForRider(riderId);
-    setSelectedRiderRoute(points);
-    setSelectedRiderStats(computeRouteStats(points));
-    setRouteDrawerOpen(true);
+  };
+
+  const handleOpenRouteTrail = async (riderId: string) => {
+    setRouteLoading(true);
+    try {
+      const points = await getRouteForRider(riderId);
+      if (points.length <= 1) {
+        setSelectedRiderRoute([]);
+        setSelectedRiderStats(null);
+        setRouteDrawerOpen(false);
+        pushToast({
+          title: 'No route trail',
+          description: 'No route points recorded for this rider today.',
+          tone: 'info',
+        });
+        return;
+      }
+      setSelectedRiderRoute(points);
+      setSelectedRiderStats(computeRouteStats(points));
+      setRouteDrawerOpen(true);
+    } catch (error: unknown) {
+      pushToast({
+        title: 'Route unavailable',
+        description: error instanceof Error ? error.message : 'Could not load route trail.',
+        tone: 'error',
+      });
+    } finally {
+      setRouteLoading(false);
+    }
   };
 
   const handleQuickFlag = async () => {
@@ -96,125 +172,181 @@ export function LiveMonitoring({ onlineUserIds = [] }: LiveMonitoringProps) {
       setFlagging(false);
     }
   };
+
+  const statusChips: { v: MonitoringStatusFilter; l: string; count: number }[] = [
+    { v: 'all', l: 'All', count: counts.all },
+    { v: 'active', l: 'Live', count: counts.active },
+    { v: 'idle', l: 'Idle', count: counts.idle },
+    { v: 'violation', l: 'Violation', count: counts.violation },
+    { v: 'stale', l: 'Stale', count: counts.stale },
+  ];
+
   return (
     <div className="flex h-[calc(100dvh-4rem)] min-h-[32rem] flex-col">
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 flex overflow-hidden relative">
         {/* Left rail */}
         <aside
-          className={`${collapsed ? 'relative w-12' : 'absolute inset-y-0 left-0 z-[1150] w-80 max-w-[85vw] shadow-2xl xl:relative xl:z-auto xl:shadow-none'} shrink-0 bg-white border-r border-border transition-all flex flex-col`}>
-          
+          className={`${collapsed ? 'relative w-12' : 'absolute inset-y-0 left-0 z-[1150] w-80 max-w-[85vw] shadow-2xl xl:relative xl:z-auto xl:shadow-none'} shrink-0 bg-white border-r border-border transition-all flex flex-col`}
+        >
           <div className="flex items-center justify-between p-3 border-b border-border">
-            {!collapsed &&
-            <div className="flex items-center gap-2">
-                <Filter className="w-4 h-4 text-primary" />
+            {!collapsed && (
+              <div className="flex items-center gap-2 min-w-0">
+                <Filter className="w-4 h-4 text-primary shrink-0" />
                 <span className="text-sm font-semibold text-foreground">
                   Filters
                 </span>
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="ml-1 text-[11px] font-semibold text-primary hover:text-primary-hover cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                )}
               </div>
-            }
+            )}
             <button
+              type="button"
               onClick={() => setCollapsed((v) => !v)}
               className="ui-icon-button h-9 w-9 border-0"
-              aria-label="Toggle rail">
-              
-              {collapsed ?
-              <ChevronRight className="w-4 h-4" /> :
-
-              <ChevronLeft className="w-4 h-4" />
-              }
+              aria-label="Toggle rail"
+            >
+              {collapsed ? (
+                <ChevronRight className="w-4 h-4" />
+              ) : (
+                <ChevronLeft className="w-4 h-4" />
+              )}
             </button>
           </div>
 
-          {!collapsed &&
-          <>
-              <div className="p-3 space-y-3 border-b border-border">
-                <FilterRow
-                label="Zone"
-                value={zoneFilter}
-                onChange={setZoneFilter}
-                options={[
-                {
-                  v: 'all',
-                  l: 'All Zones'
-                },
-                ...zonesList.map((z) => ({
-                  v: z.id,
-                  l: z.name
-                }))]
-                } />
-              
-                <FilterRow
-                label="Status"
-                value={statusFilter}
-                onChange={setStatusFilter}
-                options={[
-                {
-                  v: 'all',
-                  l: 'All'
-                },
-                {
-                  v: 'active',
-                  l: 'Active (Live)'
-                },
-                {
-                  v: 'idle',
-                  l: 'Idle'
-                },
-                {
-                  v: 'violation',
-                  l: 'Violation'
-                },
-                {
-                  v: 'stale',
-                  l: 'Stale / Offline'
-                }]
-                } />
-              
+          {!collapsed && (
+            <>
+              <div className="p-3 space-y-2.5 border-b border-border">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search rider name or code..."
+                    aria-label="Search riders"
+                    className="w-full h-9 pl-8 pr-8 rounded-md border border-border bg-white text-xs text-foreground placeholder:text-muted-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15"
+                  />
+                  {searchQuery.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Clear rider search"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground p-0.5 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div>
+                  <label htmlFor="live-monitoring-zone-filter" className="sr-only">
+                    Filter by zone
+                  </label>
+                  <select
+                    id="live-monitoring-zone-filter"
+                    aria-label="Filter by zone"
+                    value={zoneFilter}
+                    onChange={(e) => setZoneFilter(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-md border border-border bg-white text-xs font-medium text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15"
+                  >
+                    <option value="all">All Zones ({riders.length})</option>
+                    {zoneOptions.map((z) => (
+                      <option key={z.id} value={z.id}>
+                        {z.name} ({z.count})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap gap-1" role="group" aria-label="Filter by status">
+                  {statusChips.map((chip) => {
+                    const active = statusFilter === chip.v;
+                    return (
+                      <button
+                        key={chip.v}
+                        type="button"
+                        onClick={() => setStatusFilter(chip.v)}
+                        aria-pressed={active}
+                        className={`px-2 py-1 rounded text-[11px] border font-semibold transition cursor-pointer inline-flex items-center gap-1 ${
+                          active
+                            ? 'bg-accent border-primary/40 text-accent-foreground'
+                            : 'bg-white border-border text-muted-foreground hover:text-foreground hover:border-primary/30'
+                        }`}
+                      >
+                        <span>{chip.l}</span>
+                        <span className="font-mono text-[10px] opacity-80 tabular-nums">{chip.count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
-              <div className="px-3 py-2 text-[10px] uppercase tracking-[0.14em] text-muted-foreground font-mono font-semibold">
-                Riders · {filtered.length}
+              <div className="px-3 py-2 flex items-center justify-between border-b border-border/60 text-[10px] uppercase tracking-[0.14em] text-muted-foreground font-mono font-semibold">
+                <span>Riders · {filteredEntries.length}</span>
+                <span className={counts.live > 0 ? 'text-emerald-600' : ''}>{counts.live} live</span>
               </div>
-              <div className="ar-scroll overflow-y-auto flex-1 px-2 pb-2 space-y-1">
-                {filtered.map((r) => {
-                const z = zonesList.find((z) => z.id === r.zoneId);
-                const hasCoords = r.lat !== 0 || r.lng !== 0;
-                const isFresh = hasCoords && Boolean(r.lastPing && now - r.lastPing <= 120_000);
-                const ring =
-                  !isFresh ?
-                  'ring-slate-300' :
-                  r.status === 'active' ?
-                  'ring-emerald-500/70' :
-                  r.status === 'idle' ?
-                  'ring-amber-500/70' :
-                  r.status === 'violation' ?
-                  'ring-red-500/70' :
-                  'ring-muted-foreground/40';
-                return (
-                  <button
-                    key={r.id}
-                    onClick={() => handleRiderClick(r.id)}
-                    className={`w-full text-left flex items-center gap-2.5 px-2.5 py-2 rounded-md hover:bg-panel-bg transition cursor-pointer ${focusRiderId === r.id ? 'bg-accent' : ''}`}>
-                    
-                      <img
-                      src={r.avatar}
-                      alt=""
-                      className={`w-7 h-7 rounded-full bg-white ring-2 ${ring}`} />
-                    
-                      <div className="flex-1 min-w-0">
-                        <div className="text-xs text-foreground font-semibold truncate">
-                          {r.name}
-                        </div>
-                        <div className="text-[10px] text-muted-foreground font-mono">
-                          {z?.name ?? '—'} · {relativeTime(r.lastPing, now)} · {isFresh ? 'Live' : 'Stale'}
-                        </div>
-                      </div>
-                    </button>);
 
-              })}
+              <div className="ar-scroll overflow-y-auto flex-1 px-2 py-1.5 space-y-1">
+                {filteredEntries.length === 0 ? (
+                  <div className="py-8 px-3 text-center space-y-2">
+                    <p className="text-xs font-medium text-muted-foreground">
+                      {hasActiveFilters ? 'No riders match the current filters.' : 'No riders available.'}
+                    </p>
+                    {hasActiveFilters && (
+                      <button
+                        type="button"
+                        onClick={resetFilters}
+                        className="text-xs font-semibold text-primary hover:underline cursor-pointer"
+                      >
+                        Reset filters
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  filteredEntries.map((entry) => {
+                    const { rider, zoneName, hasCoords, bucket } = entry;
+                    const meta = BUCKET_META[bucket];
+                    return (
+                      <button
+                        key={rider.id}
+                        type="button"
+                        onClick={() => handleSelectRider(rider.id)}
+                        className={`w-full text-left flex items-center gap-2.5 px-2.5 py-2 rounded-md hover:bg-panel-bg transition cursor-pointer ${
+                          focusRiderId === rider.id ? 'bg-accent' : ''
+                        }`}
+                      >
+                        <img
+                          src={rider.avatar}
+                          alt=""
+                          className={`w-7 h-7 rounded-full bg-white ring-2 shrink-0 ${meta.ring}`}
+                        />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-xs text-foreground font-semibold truncate">
+                              {rider.name}
+                            </span>
+                            <span className={`shrink-0 px-1.5 py-0.5 rounded border text-[9px] font-mono font-semibold uppercase ${meta.badge}`}>
+                              {meta.label}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-muted-foreground font-mono truncate mt-0.5">
+                            {zoneName} · {hasCoords ? relativeTime(rider.lastPing, now) : 'Never'}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
               </div>
             </>
-          }
+          )}
         </aside>
 
         {/* Map */}
@@ -231,10 +363,11 @@ export function LiveMonitoring({ onlineUserIds = [] }: LiveMonitoringProps) {
                 className="relative p-3 w-full overflow-hidden flex-1 flex flex-col min-h-0"
               >
                 <LiveMonitoringMap
-                  riders={filtered}
+                  riders={filteredRiders}
                   zones={zonesList}
+                  activeZoneId={zoneFilter}
                   focusRiderId={focusRiderId}
-                  onMarkerClick={handleRiderClick}
+                  onMarkerClick={handleSelectRider}
                   onlineUserIds={onlineUserIds}
                 />
 
@@ -255,16 +388,18 @@ export function LiveMonitoring({ onlineUserIds = [] }: LiveMonitoringProps) {
                         </div>
                       </div>
                       <button
+                        type="button"
                         onClick={() => setFocusRiderId(null)}
                         className="text-muted-foreground hover:text-foreground text-xs cursor-pointer"
+                        aria-label="Close rider details"
                       >
                         ✕
                       </button>
                     </div>
                     {(() => {
                       const isOnline = Boolean((focused.userId && onlineUserIds.includes(focused.userId)) || onlineUserIds.includes(focused.id));
-                      const hasCoords = focused.lat !== 0 || focused.lng !== 0;
-                      const isFresh = hasCoords && Boolean(focused.lastPing && now - focused.lastPing <= 120_000);
+                      const hasCoords = hasRiderCoords(focused);
+                      const isFresh = isRiderFresh(focused, now);
                       const opStatus = focused.operationalStatus || focused.status;
                       const operationalLabel =
                         opStatus === 'active'
@@ -304,7 +439,7 @@ export function LiveMonitoring({ onlineUserIds = [] }: LiveMonitoringProps) {
                               }
                             />
                             <Row
-                              label={isFresh ? "Coords" : "Last Coords"}
+                              label={isFresh ? 'Coords' : 'Last Coords'}
                               mono
                               value={
                                 hasCoords
@@ -323,7 +458,16 @@ export function LiveMonitoring({ onlineUserIds = [] }: LiveMonitoringProps) {
                         </>
                       );
                     })()}
-                    <div className="mt-3 pt-3 border-t border-border grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={routeLoading}
+                      onClick={() => void handleOpenRouteTrail(focused.id)}
+                      className="mt-3 w-full inline-flex items-center justify-center gap-1.5 rounded-md border border-border bg-panel-bg px-3 py-2 text-xs font-semibold text-foreground hover:border-primary/40 hover:text-primary transition disabled:opacity-60 cursor-pointer"
+                    >
+                      <Route className="w-3.5 h-3.5" />
+                      {routeLoading ? 'Loading route trail…' : 'View Route Trail'}
+                    </button>
+                    <div className="mt-2.5 pt-2.5 border-t border-border grid grid-cols-3 gap-1.5">
                       <ActionBtn icon={MessageSquare} label="Message" disabled unavailable />
                       <ActionBtn icon={Phone} label="Call" href={phoneHref(focused.phone) ?? undefined} disabled={!phoneHref(focused.phone)} title={!focused.phone ? 'No phone number is stored for this rider' : 'Open this device’s phone dialer'} />
                       <ActionBtn icon={Flag} label="Flag" tone="red" onClick={() => setFlagModalOpen(true)} />
@@ -353,12 +497,14 @@ export function LiveMonitoring({ onlineUserIds = [] }: LiveMonitoringProps) {
                   </h3>
                   <div className="flex items-center gap-4">
                     <button
+                      type="button"
                       onClick={() => setIsRouteFullscreen(!isRouteFullscreen)}
                       className="text-[10px] uppercase font-bold tracking-wider px-2 py-1 bg-accent text-accent-foreground rounded hover:bg-primary/10 transition-colors cursor-pointer"
                     >
                       {isRouteFullscreen ? 'Minimize' : 'Fullscreen'}
                     </button>
                     <button
+                      type="button"
                       onClick={() => {
                         setRouteDrawerOpen(false);
                         setIsRouteFullscreen(false);
@@ -392,53 +538,33 @@ export function LiveMonitoring({ onlineUserIds = [] }: LiveMonitoringProps) {
           <div className="flex justify-end gap-2"><button type="button" disabled={flagging} onClick={() => setFlagModalOpen(false)} className="rounded-lg border border-border px-4 py-2 text-xs font-semibold disabled:opacity-60">Cancel</button><button type="button" disabled={flagging || !focused} onClick={() => void handleQuickFlag()} className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">{flagging ? 'Saving flag…' : 'Create manual flag'}</button></div>
         </div>
       </Modal>
-    </div>);
-
+    </div>
+  );
 }
-function FilterRow({
-  label,
-  value,
-  onChange,
-  options
-}: {label: string;value: string;onChange: (v: string) => void;options: {v: string;l: string;}[];}) {
-  return (
-    <div>
-      <div className="text-[10px] uppercase tracking-[0.14em] text-muted-foreground mb-1.5 font-semibold">
-        {label}
-      </div>
-      <div className="flex flex-wrap gap-1">
-        {options.map((o) =>
-        <button
-          key={o.v}
-          onClick={() => onChange(o.v)}
-          aria-pressed={value === o.v}
-          className={`px-2 py-1 rounded text-[11px] border font-semibold transition cursor-pointer ${value === o.v ? 'bg-accent border-primary/40 text-accent-foreground' : 'bg-white border-border text-muted-foreground hover:text-foreground hover:border-primary/30'}`}>
-          
-            {o.l}
-          </button>
-        )}
-      </div>
-    </div>);
 
-}
 function Row({
   label,
   value,
-  mono
-}: {label: string;value: React.ReactNode;mono?: boolean;}) {
+  mono,
+}: {
+  label: string;
+  value: React.ReactNode;
+  mono?: boolean;
+}) {
   return (
     <div className="flex items-center justify-between gap-3 py-1 border-b border-border/70 last:border-0">
       <span className="text-[10px] uppercase tracking-[0.14em] text-muted-foreground font-semibold">
         {label}
       </span>
       <span
-        className={`text-foreground ${mono ? 'font-mono text-[11px] tabular-nums' : 'font-semibold'}`}>
-        
+        className={`text-foreground ${mono ? 'font-mono text-[11px] tabular-nums' : 'font-semibold'}`}
+      >
         {value}
       </span>
-    </div>);
-
+    </div>
+  );
 }
+
 function ActionBtn({
   icon: Icon,
   label,
@@ -447,11 +573,25 @@ function ActionBtn({
   onClick,
   disabled = false,
   unavailable = false,
-  title
-}: {icon: ComponentType<{className?: string;}>;label: string;tone?: 'red';href?: string;onClick?: () => void;disabled?: boolean;unavailable?: boolean;title?: string;}) {
+  title,
+}: {
+  icon: ComponentType<{ className?: string }>;
+  label: string;
+  tone?: 'red';
+  href?: string;
+  onClick?: () => void;
+  disabled?: boolean;
+  unavailable?: boolean;
+  title?: string;
+}) {
   const className = `flex flex-col items-center gap-1 py-2 rounded-md border text-[10px] font-semibold transition ${disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer hover:shadow-sm'} ${tone === 'red' ? 'bg-red-50 border-red-500/30 text-red-700' : 'bg-white border-border text-muted-foreground hover:text-primary'}`;
-  const content = <><Icon className="w-3.5 h-3.5" />{label}{unavailable ? ' · Soon' : ''}</>;
+  const content = (
+    <>
+      <Icon className="w-3.5 h-3.5" />
+      {label}
+      {unavailable ? ' · Soon' : ''}
+    </>
+  );
   if (href && !disabled) return <a href={href} title={title} className={className}>{content}</a>;
   return <button type="button" disabled={disabled} onClick={onClick} title={title ?? (unavailable ? `${label} is not yet available` : label)} className={className}>{content}</button>;
-
 }

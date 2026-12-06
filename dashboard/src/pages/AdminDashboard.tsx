@@ -30,14 +30,29 @@ import {
 import { StatDetailsPanel } from "../components/dashboard/StatDetailsPanels";
 import { useAttendanceContextVersion } from "../hooks/useAttendanceContextVersion";
 import { useHub } from "../context/HubContext";
+import { useAuth } from "../hooks/useAuth";
+import { isPageAllowed } from "../lib/users/modulePermissions";
 
 interface AdminDashboardProps {
   onNavigate: (page: "monitoring" | "attendance") => void;
 }
 
 export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
+  const { session } = useAuth();
   const { riders, violations, markLocalViolationRead, markAllLocalViolationsRead } = useRealtimeLocation();
   const { selectedHubId } = useHub();
+  const canViewMonitoring = isPageAllowed({
+    role: "admin",
+    page: "monitoring",
+    isMainAdmin: session?.isMainAdmin,
+    allowedModules: session?.allowedModules,
+  });
+  const canViewAttendance = isPageAllowed({
+    role: "admin",
+    page: "attendance",
+    isMainAdmin: session?.isMainAdmin,
+    allowedModules: session?.allowedModules,
+  });
   const [focusRiderId, setFocusRiderId] = useState<string | null>(null);
   const [activeModal, setActiveModal] = useState<"active_riders" | "on_duty" | "violations" | "attendance" | null>(null);
   const activeCount = riders.filter((r) => r.status !== "offline").length;
@@ -201,41 +216,47 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
 
       {/* Two independent stacks: the map and attendance on the left, fleet counts, roster and alerts on the right */}
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-5 items-start">
-        <div className="lg:col-span-3 space-y-5 min-w-0">
-          <div className="bg-white border border-border rounded-xl overflow-hidden shadow-sm">
-            <div className="flex items-center justify-between px-4 py-3 border-b border-border">
-              <div>
-                <div className="text-sm font-semibold text-foreground">
-                  Live Rider Map
+        {(canViewMonitoring || canViewAttendance) && (
+          <div className="lg:col-span-3 space-y-5 min-w-0">
+            {canViewMonitoring && (
+              <div className="bg-white border border-border rounded-xl overflow-hidden shadow-sm">
+                <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+                  <div>
+                    <div className="text-sm font-semibold text-foreground">
+                      Live Rider Map
+                    </div>
+                    <div className="text-[11px] text-muted-foreground font-mono">
+                      Zamboanga City · {zonesList.length} geofenced zones
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => onNavigate("monitoring")}
+                    className="text-xs text-primary hover:text-accent-foreground font-semibold"
+                  >
+                    Open full view →
+                  </button>
                 </div>
-                <div className="text-[11px] text-muted-foreground font-mono">
-                  Zamboanga City · {zonesList.length} geofenced zones
+                <div className="h-[340px] sm:h-[400px] lg:h-[460px]">
+                  <LiveMonitoringMap
+                    riders={riders}
+                    zones={zonesList}
+                    focusRiderId={focusRiderId}
+                    onMarkerClick={setFocusRiderId}
+                  />
                 </div>
               </div>
-              <button
-                onClick={() => onNavigate("monitoring")}
-                className="text-xs text-primary hover:text-accent-foreground font-semibold"
-              >
-                Open full view →
-              </button>
-            </div>
-            <div className="h-[340px] sm:h-[400px] lg:h-[460px]">
-              <LiveMonitoringMap
-                riders={riders}
-                zones={zonesList}
-                focusRiderId={focusRiderId}
-                onMarkerClick={setFocusRiderId}
+            )}
+
+            {canViewAttendance && (
+              <AttendanceLogs
+                logs={attendanceList}
+                onViewAll={() => onNavigate("attendance")}
               />
-            </div>
+            )}
           </div>
+        )}
 
-          <AttendanceLogs
-            logs={attendanceList}
-            onViewAll={() => onNavigate("attendance")}
-          />
-        </div>
-
-        <div className="lg:col-span-2 space-y-5 min-w-0">
+        <div className={`${canViewMonitoring || canViewAttendance ? "lg:col-span-2" : "lg:col-span-5"} space-y-5 min-w-0`}>
           <FleetRollupPanel
             summary={fleetSummary}
             activeStatus={rosterStatus}
@@ -254,14 +275,16 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
             onSelectRider={setFocusRiderId}
           />
 
-          <ViolationFeed
-            alerts={violations}
-            onView={handleViewViolation}
-            onMarkAllRead={() => {
-              markAllLocalViolationsRead();
-              markAllViolationsRead().catch(err => console.error("Failed to mark all read:", err));
-            }}
-          />
+          {canViewMonitoring && (
+            <ViolationFeed
+              alerts={violations}
+              onView={handleViewViolation}
+              onMarkAllRead={() => {
+                markAllLocalViolationsRead();
+                markAllViolationsRead().catch(err => console.error("Failed to mark all read:", err));
+              }}
+            />
+          )}
         </div>
       </div>
     </div>

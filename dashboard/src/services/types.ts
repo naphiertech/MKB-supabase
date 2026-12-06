@@ -1,3 +1,5 @@
+import type { PageKey } from '../components/common/sidebar/sidebarNavigation';
+
 export type RiderStatus = 'active' | 'idle' | 'violation' | 'offline';
 export type AttendanceStatus = 'present' | 'late' | 'on_leave' | 'absent';
 export type AttendancePresence = 'present' | 'absent' | 'on_leave';
@@ -94,6 +96,8 @@ export interface AppUser {
   hubId?: string | null;
   hubAccessScope?: 'global' | 'assigned';
   authorizedHubIds?: string[];
+  isMainAdmin?: boolean;
+  allowedModules?: PageKey[] | null;
   status: UserStatus;
   employmentStatus: EmploymentStatus;
   operationalStatus?: RiderStatus | null;

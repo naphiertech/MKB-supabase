@@ -17,6 +17,10 @@ import {
   SidebarItem,
   getSidebarNavigation
 } from './sidebar/sidebarNavigation';
+import {
+  filterSidebarItemsByModules,
+  resolveEffectiveAllowedModules,
+} from '../../lib/users/modulePermissions';
 import { useSidebarCollapse } from './sidebar/useSidebarCollapse';
 import { SidebarNavItem } from './sidebar/SidebarNavItem';
 import { SidebarNavGroup } from './sidebar/SidebarNavGroup';
@@ -30,6 +34,8 @@ interface SidebarProps {
   onNavigate: (page: PageKey) => void;
   role: SidebarRole;
   user: SidebarUser;
+  allowedModules?: PageKey[] | null;
+  isMainAdmin?: boolean;
   onSignOut?: () => void;
   onOpenSettings?: () => void;
   isMobileOpen?: boolean;
@@ -43,6 +49,8 @@ export function Sidebar({
   onNavigate,
   role,
   user,
+  allowedModules,
+  isMainAdmin,
   onSignOut,
   onOpenSettings,
   isMobileOpen = false,
@@ -50,7 +58,11 @@ export function Sidebar({
   onOpenHelp,
   badgeCounts
 }: SidebarProps) {
-  const { items, accents: a } = getSidebarNavigation(role);
+  const { items: roleItems, accents: a } = getSidebarNavigation(role);
+  const items = filterSidebarItemsByModules(
+    roleItems,
+    resolveEffectiveAllowedModules({ role, isMainAdmin, allowedModules }),
+  );
   const { isCollapsed, toggleCollapse } = useSidebarCollapse();
 
   const handleToggleCollapse = () => {

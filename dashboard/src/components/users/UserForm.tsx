@@ -10,6 +10,8 @@ import {
   Loader2,
   Trash2,
   ArrowLeft,
+  ArrowRight,
+  ChevronDown,
   ShieldCheck,
   MapPin,
 } from "lucide-react";
@@ -49,6 +51,13 @@ import { ZAMBOANGA_CITY_BARANGAYS } from "./zamboangaBarangays";
 import { checkEmployeeDuplicates } from "../../services/users/userService";
 import { getMissingStaffProfileFields, isStaffRole } from "../../lib/users/staffProfilePolicy";
 import type { Hub } from "../../services/hubs/hubService";
+import type { PageKey, SidebarRole } from "../common/sidebar/sidebarNavigation";
+import {
+  getAssignableCategoriesForRole,
+  getDefaultModulesForRole,
+  normalizeAllowedModulesForSave,
+} from "../../lib/users/modulePermissions";
+import { UserModulePermissionsSection } from "./UserModulePermissionsSection";
 
 type UserWithExtensions = AppUser &
   Partial<{
@@ -97,6 +106,7 @@ interface UserFormProps {
       vehicleType?: string;
       vehiclePlateNumber?: string;
       notes?: string;
+      allowedModules?: PageKey[] | null;
     },
     mode: "create" | "edit",
   ) => void;
@@ -126,6 +136,7 @@ const EMPTY_FORM: FormState = {
   zoneId: "",
   hubAccessScope: "global",
   hubIds: [],
+  allowedModules: getDefaultModulesForRole("admin"),
   shift: "",
   faceImage: null,
   faceDescriptor: null,
@@ -156,6 +167,10 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
   const [showSummary, setShowSummary] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [pinpointModalOpen, setPinpointModalOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [activeStep, setActiveStep] = useState<1 | 2>(1);
+  const [showStaffOptionalProfile, setShowStaffOptionalProfile] = useState(false);
+  const [pendingSavedUser, setPendingSavedUser] = useState<Parameters<NonNullable<UserFormProps["onSaved"]>>[0] | null>(null);
   const [processingBiometrics, setProcessingBiometrics] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const initialFormRef = useRef<FormState | null>(null);
@@ -219,11 +234,12 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
         zoneId: user.zoneId ?? "",
         hubAccessScope: user.hubAccessScope ?? "assigned",
         hubIds: user.authorizedHubIds ?? [],
+        allowedModules: safeRole === "rider" ? [] : (user.allowedModules ?? getDefaultModulesForRole(safeRole as SidebarRole)),
         shift: (user as UserWithExtensions).shift ?? "",
         faceImage: faceImg,
         faceDescriptor: faceDesc,
-        province: (user as UserWithExtensions).province || "Zamboanga del Sur",
-        city: (user as UserWithExtensions).city || "Zamboanga City",
+        province: safeRole === "rider" ? ((user as UserWithExtensions).province || "Zamboanga del Sur") : ((user as UserWithExtensions).province || ""),
+        city: safeRole === "rider" ? ((user as UserWithExtensions).city || "Zamboanga City") : ((user as UserWithExtensions).city || ""),
         barangay: (user as UserWithExtensions).barangay || "",
         zipCode: (user as UserWithExtensions).zipCode || "",
         streetAddress: (user as UserWithExtensions).streetAddress || "",
@@ -237,6 +253,17 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
       };
       initialFormRef.current = initialForm;
       setForm(initialForm);
+      setShowStaffOptionalProfile(
+        safeRole !== "rider" && Boolean(
+          initialForm.province ||
+          initialForm.city ||
+          initialForm.barangay ||
+          initialForm.zipCode ||
+          initialForm.streetAddress ||
+          initialForm.emergencyContactName ||
+          initialForm.emergencyContactPhone,
+        ),
+      );
 
       // Auto-compile descriptor in background if missing for a rider
       if (
@@ -277,6 +304,9 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
         ...EMPTY_FORM,
         role: initialRole,
         hubAccessScope: currentUserRole === "hr" ? "assigned" : (initialRole === "rider" ? "assigned" : "global"),
+        allowedModules: initialRole === "rider" ? [] : getDefaultModulesForRole(initialRole as SidebarRole),
+        province: initialRole === "rider" ? "Zamboanga del Sur" : "",
+        city: initialRole === "rider" ? "Zamboanga City" : "",
         hubId: resolveInitialRiderHubId({
           selectedWorkspaceHubId: selectedHubId,
           canSelectAll,
@@ -285,15 +315,29 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
       };
       initialFormRef.current = initialForm;
       setForm(initialForm);
+      setShowStaffOptionalProfile(false);
     }
     setErrors({});
     setShowSummary(false);
     setShowPassword(false);
+    setReviewOpen(false);
+    setActiveStep(1);
+    setPendingSavedUser(null);
     setSubmitting(false);
   }, [activeAuthorizedHubIds, canSelectAll, currentUserRole, defaultRole, selectedHubId, user]);
 
   const isRider = form.role === "rider";
+  const canConfigureModules = Boolean(session?.isMainAdmin) && !isRider;
+  const hasStepper = canConfigureModules;
+  const isTargetMainAdmin = mode === "edit" && Boolean(user?.isMainAdmin);
+  const requiresModuleReview = canConfigureModules && !isTargetMainAdmin;
   const riderHubLocked = !canSelectAll;
+
+  useEffect(() => {
+    if (!canConfigureModules) {
+      setActiveStep(1);
+    }
+  }, [canConfigureModules]);
 
   useEffect(() => {
     if (!isRider) return;
@@ -340,8 +384,26 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
           ? "Zamboanga City"
           : nextCities[0] || "";
       }
-      if (key === "role" && value === "rider" && f.employmentType === "contractual" && mode === "create") {
-        next.employmentType = "";
+      if (key === "role") {
+        const nextRole = value as EditableRole;
+        if (nextRole === "rider" && f.employmentType === "contractual" && mode === "create") {
+          next.employmentType = "";
+        }
+        if (nextRole === "rider") {
+          next.allowedModules = [];
+          if (!f.province) next.province = "Zamboanga del Sur";
+          if (!f.city) next.city = "Zamboanga City";
+        } else if (mode === "create") {
+          next.allowedModules = getDefaultModulesForRole(nextRole as SidebarRole);
+          if (f.role === "rider" && f.province === "Zamboanga del Sur" && !f.barangay && !f.streetAddress) {
+            next.province = "";
+            next.city = "";
+          }
+        } else {
+          const ceiling = new Set(getDefaultModulesForRole(nextRole as SidebarRole));
+          const clamped = f.allowedModules.filter((m) => ceiling.has(m));
+          next.allowedModules = clamped.length > 0 ? clamped : getDefaultModulesForRole(nextRole as SidebarRole);
+        }
       }
       return next;
     });
@@ -402,10 +464,70 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
     form.faceImage && (mode === "edit" || isValidFaceDescriptor(form.faceDescriptor)),
   );
 
-  const handleSubmit = async () => {
+  const commitSave = async (
+    saved: Parameters<NonNullable<UserFormProps["onSaved"]>>[0],
+  ) => {
+    setSubmitting(true);
+    try {
+      await onSaved?.(saved, mode);
+      pushToast({
+        title: mode === "create" ? "User created successfully" : "User updated",
+        description:
+          mode === "create"
+            ? `${saved.name} (${ROLES.find((r) => r.value === saved.role)?.label ?? saved.role})`
+            : saved.name,
+        tone: "success",
+      });
+      setReviewOpen(false);
+      setPendingSavedUser(null);
+      onClose();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Try again.";
+      console.error(err);
+      pushToast({
+        title:
+          mode === "create" ? "Failed to create user" : "Failed to update user",
+        description: message,
+        tone: "error",
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleNextStep = () => {
     const v = validate(form, mode, mode === "edit" ? initialFormRef.current ?? undefined : undefined);
     setErrors(v);
     if (Object.keys(v).length > 0) {
+      setShowSummary(true);
+      const firstKey = Object.keys(v)[0] as keyof FormState;
+      const el = fieldRefs.current[firstKey];
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({
+          behavior: "smooth",
+          block: "center",
+        });
+      }
+      return;
+    }
+    setShowSummary(false);
+    setActiveStep(2);
+    if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+      window.scrollTo({ top: 0 });
+    }
+  };
+
+  const handleSubmit = async () => {
+    const v = validate(form, mode, mode === "edit" ? initialFormRef.current ?? undefined : undefined);
+    if (requiresModuleReview && form.allowedModules.length === 0) {
+      v.allowedModules = "Select at least one system module.";
+    }
+    setErrors(v);
+    if (Object.keys(v).length > 0) {
+      const hasStep1Error = hasStepper && Object.keys(v).some((k) => k !== "allowedModules");
+      if (hasStep1Error && activeStep !== 1) {
+        setActiveStep(1);
+      }
       setShowSummary(true);
       const firstKey = Object.keys(v)[0] as keyof FormState;
       const el = fieldRefs.current[firstKey];
@@ -433,6 +555,9 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
       });
 
       if (dupCheck.hasDuplicate) {
+        if (hasStepper && activeStep !== 1) {
+          setActiveStep(1);
+        }
         if (dupCheck.duplicateField === "mkb_id") setErrors(prev => ({ ...prev, mkbRiderId: dupCheck.message }));
         else if (dupCheck.duplicateField === "email") setErrors(prev => ({ ...prev, email: dupCheck.message }));
         else if (dupCheck.duplicateField === "vehicle_plate_number") setErrors(prev => ({ ...prev, vehiclePlateNumber: dupCheck.message }));
@@ -450,7 +575,7 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
 
       const fullName =
         `${form.firstName.trim()} ${form.middleName.trim() ? form.middleName.trim() + " " : ""}${form.lastName.trim()}`.trim();
-      const saved = {
+      const saved: Parameters<NonNullable<UserFormProps["onSaved"]>>[0] = {
         id: user?.id ?? `u-${Date.now()}`,
         name: fullName,
         email: form.email.trim(),
@@ -463,6 +588,9 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
         hubId: form.role === "rider" ? form.hubId || null : null,
         hubAccessScope: form.role === "rider" ? "assigned" : form.hubAccessScope,
         authorizedHubIds: form.role === "rider" ? [] : form.hubIds,
+        allowedModules: requiresModuleReview
+          ? normalizeAllowedModulesForSave(form.role as SidebarRole, form.allowedModules)
+          : undefined,
         status: form.status,
         employmentStatus: user?.employmentStatus ?? 'active',
         lastLogin: user?.lastLogin ?? 0,
@@ -472,13 +600,13 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
         faceImage: form.role === "rider" ? form.faceImage : null,
         faceDescriptor: form.role === "rider" ? form.faceDescriptor : null,
         tempPassword: form.tempPassword,
-        province: form.role === "rider" ? form.province : "",
-        city: form.role === "rider" ? form.city : "",
-        barangay: form.role === "rider" ? form.barangay.trim() : "",
-        zipCode: form.role === "rider" ? form.zipCode.trim() : "",
-        streetAddress: form.role === "rider" ? form.streetAddress.trim() : "",
-        emergencyContactName: form.role === "rider" ? form.emergencyContactName.trim() : "",
-        emergencyContactPhone: form.role === "rider" ? form.emergencyContactPhone.trim() : "",
+        province: form.province.trim(),
+        city: form.city.trim(),
+        barangay: form.barangay.trim(),
+        zipCode: form.zipCode.trim(),
+        streetAddress: form.streetAddress.trim(),
+        emergencyContactName: form.emergencyContactName.trim(),
+        emergencyContactPhone: form.emergencyContactPhone.trim(),
         employmentType: form.employmentType,
         dateOfHire: form.dateOfHire,
         vehicleType: form.role === "rider" ? form.vehicleType : "",
@@ -486,16 +614,15 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
         notes: form.notes.trim(),
       };
 
-      await onSaved?.(saved, mode);
-      pushToast({
-        title: mode === "create" ? "User created successfully" : "User updated",
-        description:
-          mode === "create"
-            ? `${saved.name} (${ROLES.find((r) => r.value === saved.role)?.label ?? saved.role})`
-            : saved.name,
-        tone: "success",
-      });
-      onClose();
+      if (requiresModuleReview) {
+        setPendingSavedUser(saved);
+        setReviewOpen(true);
+        setSubmitting(false);
+        return;
+      }
+
+      setSubmitting(false);
+      await commitSave(saved);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Try again.";
       console.error(err);
@@ -505,7 +632,6 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
         description: message,
         tone: "error",
       });
-    } finally {
       setSubmitting(false);
     }
   };
@@ -522,90 +648,206 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
   return (
     <div className="flex flex-col min-h-screen bg-panel-bg text-foreground font-[Geist,sans-serif]">
       {/* Top sticky action header */}
-      <div className="sticky top-16 z-40 flex flex-col items-stretch justify-between gap-3 border-b border-border bg-panel-bg/95 px-4 py-3 backdrop-blur-md sm:flex-row sm:items-center sm:gap-4 md:px-6">
-        <div className="flex min-w-0 items-center gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={submitting}
-            className="p-2 -ml-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-border/50 transition shrink-0 cursor-pointer"
-            aria-label="Back"
-          >
-            <ArrowLeft className="w-5 h-5" />
-          </button>
-          <div className="min-w-0">
-            <h1 className="text-wrap-safe text-base font-bold leading-tight tracking-tight text-foreground sm:text-lg">
-              {mode === "edit"
-                ? `Edit User: ${form.firstName} ${form.lastName}`
-                : "Add New User"}
-            </h1>
-            <p className="text-xs text-muted-foreground hidden sm:block">
-              {mode === "edit"
-                ? "Modify user profile, system access roles, and assignments."
-                : "Register a new account and configure settings."}
-            </p>
+      <div className="sticky top-16 z-40 border-b border-border bg-panel-bg/95 backdrop-blur-md">
+        <div className="flex flex-col items-stretch justify-between gap-3 px-4 py-3 sm:flex-row sm:items-center sm:gap-4 md:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={submitting}
+              className="p-2 -ml-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-border/50 transition shrink-0 cursor-pointer"
+              aria-label="Back"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <div className="min-w-0">
+              <h1 className="text-wrap-safe text-base font-bold leading-tight tracking-tight text-foreground sm:text-lg">
+                {mode === "edit"
+                  ? `Edit User: ${form.firstName} ${form.lastName}`
+                  : "Add New User"}
+              </h1>
+              <p className="text-xs text-muted-foreground hidden sm:block">
+                {mode === "edit"
+                  ? "Modify user profile, system access roles, and assignments."
+                  : "Register a new account and configure settings."}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2 sm:w-auto">
+            {hasStepper && activeStep === 2 && (
+              <button
+                type="button"
+                onClick={() => setActiveStep(1)}
+                disabled={submitting}
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-md border border-border bg-white px-3.5 text-sm font-medium text-foreground transition hover:border-primary/30 disabled:opacity-50 sm:h-9 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                Back
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={submitting}
+              className="h-10 rounded-md border border-border bg-white px-4 text-sm font-medium text-foreground transition hover:border-primary/30 disabled:opacity-50 sm:h-9 cursor-pointer"
+            >
+              Cancel
+            </button>
+            {hasStepper && activeStep === 1 ? (
+              mode === "edit" ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setActiveStep(2)}
+                    disabled={submitting}
+                    className="inline-flex h-10 items-center justify-center gap-1.5 rounded-md border border-primary/40 bg-accent/60 px-3.5 text-sm font-semibold text-accent-foreground transition hover:border-primary/60 disabled:opacity-50 sm:h-9 cursor-pointer"
+                  >
+                    Next: Module Access
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSubmit}
+                    disabled={submitting}
+                    className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-primary px-3 text-sm font-semibold text-white shadow-sm transition hover:bg-primary-hover active:bg-primary-hover focus:ring-2 focus:ring-primary/25 disabled:opacity-70 sm:h-9 sm:px-5 cursor-pointer"
+                  >
+                    {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                    {submitting ? "Saving…" : "Save Changes"}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleNextStep}
+                  disabled={submitting}
+                  className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-white shadow-sm transition hover:bg-primary-hover active:bg-primary-hover focus:ring-2 focus:ring-primary/25 disabled:opacity-70 sm:h-9 sm:px-5 cursor-pointer"
+                >
+                  Next: Module Access
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              )
+            ) : (
+              <button
+                type="button"
+                onClick={handleSubmit}
+                disabled={submitting}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-primary px-3 text-sm font-semibold text-white shadow-sm transition hover:bg-primary-hover active:bg-primary-hover focus:ring-2 focus:ring-primary/25 disabled:opacity-70 sm:h-9 sm:px-5 cursor-pointer"
+              >
+                {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                {submitting
+                  ? "Saving…"
+                  : mode === "edit"
+                    ? "Save Changes"
+                    : "Create User"}
+              </button>
+            )}
           </div>
         </div>
 
-        <div className="grid w-full grid-cols-2 items-center gap-2 sm:flex sm:w-auto">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={submitting}
-            className="h-10 rounded-md border border-border bg-white px-4 text-sm font-medium text-foreground transition hover:border-primary/30 disabled:opacity-50 sm:h-9 cursor-pointer"
+        {hasStepper && (
+          <nav
+            aria-label="User setup steps"
+            className="flex flex-wrap items-center gap-2 border-t border-border/70 bg-white/80 px-4 py-2 md:px-6"
           >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={handleSubmit}
-            disabled={submitting}
-            className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-primary px-3 text-sm font-semibold text-white shadow-sm transition hover:bg-primary-hover active:bg-primary-hover focus:ring-2 focus:ring-primary/25 disabled:opacity-70 sm:h-9 sm:px-5 cursor-pointer"
-          >
-            {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-            {submitting
-              ? "Saving…"
-              : mode === "edit"
-                ? "Save Changes"
-                : "Create User"}
-          </button>
-        </div>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => setActiveStep(1)}
+              aria-current={activeStep === 1 ? "step" : undefined}
+              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1 text-xs font-semibold transition cursor-pointer ${
+                activeStep === 1
+                  ? "border-primary/40 bg-accent text-accent-foreground shadow-2xs"
+                  : "border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:border-emerald-300"
+              }`}
+            >
+              <span
+                className={`inline-flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${
+                  activeStep === 1
+                    ? "bg-primary text-white"
+                    : "bg-emerald-600 text-white"
+                }`}
+              >
+                {activeStep === 1 ? "1" : "✓"}
+              </span>
+              <span>Account Details</span>
+            </button>
+
+            <span className="text-xs text-muted-foreground" aria-hidden="true">→</span>
+
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => {
+                if (activeStep === 2) return;
+                if (mode === "edit") {
+                  setShowSummary(false);
+                  setActiveStep(2);
+                } else {
+                  handleNextStep();
+                }
+              }}
+              aria-current={activeStep === 2 ? "step" : undefined}
+              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1 text-xs font-semibold transition cursor-pointer ${
+                activeStep === 2
+                  ? "border-primary/40 bg-accent text-accent-foreground shadow-2xs"
+                  : "border-border bg-white text-muted-foreground hover:border-primary/30 hover:text-foreground"
+              }`}
+            >
+              <span
+                className={`inline-flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${
+                  activeStep === 2
+                    ? "bg-primary text-white"
+                    : "bg-panel-bg border border-border text-muted-foreground"
+                }`}
+              >
+                2
+              </span>
+              <span>Module Access &amp; Live Preview</span>
+              <span className="rounded-full border border-border bg-white px-1.5 py-0.2 font-mono text-[10px] text-muted-foreground tabular-nums">
+                {form.allowedModules.length}/{getDefaultModulesForRole(form.role as SidebarRole).length}
+              </span>
+            </button>
+          </nav>
+        )}
       </div>
 
       {/* Main Spacious Content */}
       <div className="dashboard-page flex-1 space-y-6">
-        <p className="text-xs font-medium text-muted-foreground">
-          Required fields are marked with <span className="font-bold text-red-600">*</span>.
-        </p>
-        {mode === "edit" && missingStaffFields.length > 0 && (
-          <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4" role="status">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-            <div>
-              <p className="text-sm font-semibold text-amber-900">Profile incomplete</p>
-              <p className="mt-0.5 text-xs leading-relaxed text-amber-800">
-                Missing: {missingStaffFields.join(", ")}. You may save unrelated valid changes now and complete these details when verified information is available.
-              </p>
-            </div>
-          </div>
-        )}
-        {showSummary && errorList.length > 0 && (
-          <div className="rounded-xl border border-primary/30 bg-accent p-4 flex items-start gap-3 shadow-sm">
-            <AlertTriangle className="w-5 h-5 text-accent-foreground shrink-0" />
-            <div>
-              <div className="text-sm font-semibold text-accent-foreground mb-1">
-                Please fix {errorList.length} issue
-                {errorList.length === 1 ? "" : "s"} before saving:
+        {(!hasStepper || activeStep === 1) && (
+          <>
+            <p className="text-xs font-medium text-muted-foreground">
+              Required fields are marked with <span className="font-bold text-red-600">*</span>.
+            </p>
+            {mode === "edit" && missingStaffFields.length > 0 && (
+              <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4" role="status">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <div>
+                  <p className="text-sm font-semibold text-amber-900">Profile incomplete</p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-amber-800">
+                    Missing: {missingStaffFields.join(", ")}. You may save unrelated valid changes now and complete these details when verified information is available.
+                  </p>
+                </div>
               </div>
-              <ul className="list-disc list-inside text-xs text-muted-foreground space-y-1">
-                {errorList.map(([k, v]) => (
-                  <li key={k}>{v}</li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        )}
+            )}
+            {showSummary && errorList.length > 0 && (
+              <div className="rounded-xl border border-primary/30 bg-accent p-4 flex items-start gap-3 shadow-sm">
+                <AlertTriangle className="w-5 h-5 text-accent-foreground shrink-0" />
+                <div>
+                  <div className="text-sm font-semibold text-accent-foreground mb-1">
+                    Please fix {errorList.length} issue
+                    {errorList.length === 1 ? "" : "s"} before saving:
+                  </div>
+                  <ul className="list-disc list-inside text-xs text-muted-foreground space-y-1">
+                    {errorList.map(([k, v]) => (
+                      <li key={k}>{v}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* LEFT AREA: Details (2/3 width) */}
             <div className="space-y-6 lg:col-span-2">
               {/* CARD 1: Account Info */}
@@ -930,7 +1172,153 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
               </>
             )}
 
-            {/* CARD: Remarks & Notes */}{/* CARD: Remarks & Notes */}
+            {!isRider && (
+              <div id="staff-optional-profile" className="bg-white rounded-xl border border-border shadow-sm overflow-hidden">
+                <button
+                  type="button"
+                  aria-expanded={showStaffOptionalProfile}
+                  onClick={() => setShowStaffOptionalProfile((prev) => !prev)}
+                  className="w-full flex items-center justify-between gap-3 px-5 py-3.5 text-left hover:bg-panel-bg/60 transition cursor-pointer"
+                >
+                  <div>
+                    <div className="text-sm font-bold text-accent-foreground uppercase tracking-wider">
+                      Address &amp; Emergency Contact (Optional)
+                    </div>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                      Add residential address and emergency contact details synced to the profile view.
+                    </p>
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-primary shrink-0">
+                    {showStaffOptionalProfile ? "Hide" : "Expand"}
+                    <ChevronDown className={`w-4 h-4 transition-transform ${showStaffOptionalProfile ? "rotate-180" : ""}`} />
+                  </span>
+                </button>
+
+                {showStaffOptionalProfile && (
+                  <div className="border-t border-border p-5 md:p-6 space-y-5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <Field label="Province">
+                        <select
+                          value={form.province}
+                          onChange={(e) => setField("province", e.target.value)}
+                          className="ar-input"
+                          disabled={submitting}
+                        >
+                          <option value="">Select Province (Optional)</option>
+                          {PROVINCES.map((p) => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+
+                      <Field label="City / Municipality">
+                        <select
+                          value={form.city}
+                          onChange={(e) => setField("city", e.target.value)}
+                          className="ar-input"
+                          disabled={submitting || !form.province}
+                        >
+                          <option value="">Select City (Optional)</option>
+                          {cities.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      <div className="sm:col-span-2">
+                        <Field label="Barangay">
+                          {form.city === "Zamboanga City" ? (
+                            <select
+                              value={form.barangay}
+                              onChange={(e) => setField("barangay", e.target.value)}
+                              className="ar-input"
+                              disabled={submitting}
+                            >
+                              <option value="">Select Barangay (Optional)</option>
+                              {ZAMBOANGA_CITY_BARANGAYS.map((b) => (
+                                <option key={b} value={b}>
+                                  {b}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              value={form.barangay}
+                              onChange={(e) => setField("barangay", e.target.value)}
+                              placeholder="e.g. Santa Maria"
+                              className="ar-input"
+                              disabled={submitting}
+                            />
+                          )}
+                        </Field>
+                      </div>
+                      <div>
+                        <Field label="Zip Code">
+                          <input
+                            value={form.zipCode}
+                            onChange={(e) =>
+                              setField(
+                                "zipCode",
+                                e.target.value.replace(/\D/g, "").slice(0, 4),
+                              )
+                            }
+                            placeholder="e.g. 7000"
+                            inputMode="numeric"
+                            className="ar-input font-mono"
+                            disabled={submitting}
+                          />
+                        </Field>
+                      </div>
+                    </div>
+
+                    <Field label="Street Address">
+                      <input
+                        value={form.streetAddress}
+                        onChange={(e) => setField("streetAddress", e.target.value)}
+                        placeholder="House no., Block/Lot, Street name..."
+                        className="ar-input"
+                        disabled={submitting}
+                      />
+                    </Field>
+
+                    <div className="border-t border-border pt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <Field label="Emergency Contact Name">
+                        <input
+                          value={form.emergencyContactName}
+                          onChange={(e) => setField("emergencyContactName", e.target.value)}
+                          placeholder="e.g. Maria dela Cruz"
+                          className="ar-input"
+                          disabled={submitting}
+                        />
+                      </Field>
+                      <Field label="Emergency Contact Number">
+                        <input
+                          value={formatPhoneNumber(form.emergencyContactPhone)}
+                          onChange={(e) =>
+                            setField(
+                              "emergencyContactPhone",
+                              e.target.value.replace(/\D/g, "").slice(0, 11),
+                            )
+                          }
+                          placeholder="09123456789"
+                          inputMode="numeric"
+                          className="ar-input font-mono"
+                          disabled={submitting}
+                        />
+                      </Field>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* CARD: Remarks & Notes */}
             <div id="notes" className="bg-white rounded-xl border border-border p-5 md:p-6 shadow-sm space-y-4">
               <div className="text-sm font-bold text-accent-foreground uppercase tracking-wider border-b border-border pb-2">
                 HR Onboarding Notes / Remarks (Optional)
@@ -1565,7 +1953,129 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
             </div>
           )}
         </div>
+          </>
+        )}
+
+        {hasStepper && activeStep === 2 && (
+          <div ref={(el) => { fieldRefs.current.allowedModules = el; }}>
+            <UserModulePermissionsSection
+              role={form.role as SidebarRole}
+              selectedModules={form.allowedModules}
+              onChange={(nextModules) => setField("allowedModules", nextModules)}
+              userName={`${form.firstName} ${form.lastName}`.trim()}
+              hubAccessScope={form.hubAccessScope}
+              hubNames={hubs.filter((h) => form.hubIds.includes(h.id)).map((h) => h.name)}
+              isTargetMainAdmin={isTargetMainAdmin}
+              disabled={submitting}
+              error={errors.allowedModules}
+              stepperMode
+            />
+          </div>
+        )}
       </div>
+
+      {reviewOpen && pendingSavedUser && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="review-module-permissions-title"
+          className="fixed inset-0 z-[1400] flex items-center justify-center p-4"
+        >
+          <div
+            className="absolute inset-0 bg-foreground/50 backdrop-blur-xs"
+            onClick={() => !submitting && setReviewOpen(false)}
+          />
+          <div className="relative z-[1410] flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border bg-white shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-border bg-panel-bg/70 px-5 py-4">
+              <div>
+                <h2 id="review-module-permissions-title" className="text-base font-bold text-foreground">
+                  Review Module Permissions
+                </h2>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Confirm allowed and hidden system modules before saving {pendingSavedUser.name}.
+                </p>
+              </div>
+              <span className="rounded-md border border-primary/30 bg-accent px-2 py-0.5 text-[11px] font-bold uppercase text-accent-foreground">
+                {ROLES.find((r) => r.value === pendingSavedUser.role)?.label ?? pendingSavedUser.role}
+              </span>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-xl border border-border bg-panel-bg/60 p-3.5">
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Account</span>
+                  <p className="mt-0.5 font-semibold text-foreground">{pendingSavedUser.name}</p>
+                  <p className="text-[11px] text-muted-foreground truncate">{pendingSavedUser.email}</p>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Hub Scope</span>
+                  <p className="mt-0.5 font-semibold text-foreground">
+                    {pendingSavedUser.hubAccessScope === "global"
+                      ? "Global (All Hubs)"
+                      : hubs.filter((h) => pendingSavedUser.authorizedHubIds?.includes(h.id)).map((h) => h.name).join(", ") || "Assigned Hubs"}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Module Access</span>
+                  <p className="mt-0.5 font-semibold text-foreground tabular-nums">
+                    {form.allowedModules.length} enabled · {Math.max(0, getDefaultModulesForRole(form.role as SidebarRole).length - form.allowedModules.length)} hidden
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                {getAssignableCategoriesForRole(form.role as SidebarRole).map((category) => {
+                  const selectedSet = new Set(form.allowedModules);
+                  return (
+                    <div key={category.id} className="rounded-xl border border-border p-3 space-y-2">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                        {category.title}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {category.modules.map((mod) => {
+                          const enabled = selectedSet.has(mod.key);
+                          return (
+                            <span
+                              key={mod.key}
+                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold ${
+                                enabled
+                                  ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                                  : "border-border bg-panel-bg text-muted-foreground line-through"
+                              }`}
+                            >
+                              {mod.label}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-border bg-panel-bg/60 px-5 py-3.5">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setReviewOpen(false)}
+                className="h-9 rounded-md border border-border bg-white px-4 text-xs font-semibold text-foreground hover:border-primary/30 disabled:opacity-50 cursor-pointer"
+              >
+                Back to Edit
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void commitSave(pendingSavedUser)}
+                className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-xs font-semibold text-white shadow-sm hover:bg-primary-hover disabled:opacity-60 cursor-pointer"
+              >
+                {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {mode === "edit" ? "Confirm & Save Changes" : "Confirm & Create User"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <StreetAddressPinpointModal
         open={pinpointModalOpen}

@@ -1,16 +1,23 @@
 import { useEffect, useMemo, useState, useRef } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, useMap, ZoomControl } from 'react-leaflet';
 import L from 'leaflet';
-import { Eye, EyeOff, Crosshair, Tag, TagsIcon } from 'lucide-react';
+import { Eye, EyeOff, Crosshair, Tag, TagsIcon, Maximize2 } from 'lucide-react';
 import type { Rider, Zone } from '../../services/types';
 import { buildRiderIcon } from './RiderMarker';
 import { GeofenceCircle } from './GeofenceCircle';
 import { MAP_TILE_LAYERS, SATELLITE_LABELS_LAYER, useMapResizeObserver } from './mapProviders';
 import { reverseGeocode } from '../../lib/apiService';
+import {
+  hasRiderCoords,
+  isRiderFresh,
+  summarizeRiderCounts,
+} from '../../lib/monitoring/liveMonitoringModel';
+import { hasOperationalZoneGeometry } from '../../lib/geofenceUtils';
 
 interface LiveMonitoringMapProps {
   riders: Rider[];
   zones: Zone[];
+  activeZoneId?: string;
   height?: string;
   focusRiderId?: string | null;
   onMarkerClick?: (riderId: string) => void;
@@ -21,26 +28,83 @@ interface LiveMonitoringMapProps {
 const ZAMBOANGA_CENTER: [number, number] = [6.925, 122.078];
 const TILE_LAYERS = MAP_TILE_LAYERS;
 
+function fitViewportToRidersOrZone(
+  map: L.Map,
+  riders: Rider[],
+  zones: Zone[],
+  activeZoneId?: string,
+): void {
+  const coords: [number, number][] = riders
+    .filter(hasRiderCoords)
+    .map((r) => [r.lat, r.lng]);
+
+  if (coords.length >= 2 && typeof map.fitBounds === 'function') {
+    map.fitBounds(L.latLngBounds(coords), { padding: [48, 48], maxZoom: 16 });
+    return;
+  }
+
+  if (coords.length === 1) {
+    map.flyTo(coords[0], 16, { duration: 0.8 });
+    return;
+  }
+
+  if (activeZoneId && activeZoneId !== 'all') {
+    const zone = zones.find((z) => z.id === activeZoneId);
+    if (
+      zone
+      && zone.zone_type === 'polygon'
+      && zone.polygon_coordinates
+      && zone.polygon_coordinates.length >= 3
+      && typeof map.fitBounds === 'function'
+    ) {
+      map.fitBounds(L.latLngBounds(zone.polygon_coordinates), { padding: [48, 48], maxZoom: 16 });
+      return;
+    }
+    if (
+      zone
+      && hasOperationalZoneGeometry(zone)
+      && (zone.center[0] !== 0 || zone.center[1] !== 0)
+    ) {
+      map.flyTo(zone.center, 15, { duration: 0.8 });
+      return;
+    }
+  }
+
+  map.flyTo(ZAMBOANGA_CENTER, 14, { duration: 0.8 });
+}
+
 function MapController({
   focusRiderId,
   riders,
+  zones,
+  activeZoneId,
   height
 }: {
   focusRiderId?: string | null;
   riders: Rider[];
+  zones: Zone[];
+  activeZoneId?: string;
   height: string;
 }) {
   const map = useMap();
+  const prevZoneRef = useRef(activeZoneId);
+
   useEffect(() => {
     if (!focusRiderId) return;
     const r = riders.find((x) => x.id === focusRiderId);
     // ponytail: preserve current map viewport if rider has no recorded location history (0,0)
-    if (r && (r.lat !== 0 || r.lng !== 0)) {
+    if (r && hasRiderCoords(r)) {
       map.flyTo([r.lat, r.lng], 16, {
         duration: 0.9
       });
     }
   }, [focusRiderId, riders, map]);
+
+  useEffect(() => {
+    if (prevZoneRef.current === activeZoneId) return;
+    prevZoneRef.current = activeZoneId;
+    fitViewportToRidersOrZone(map, riders, zones, activeZoneId);
+  }, [activeZoneId, riders, zones, map]);
 
   useMapResizeObserver(height);
 
@@ -75,8 +139,8 @@ function RiderPopupContent({
   const isOnline = Boolean(
     (rider.userId && onlineUserIds.includes(rider.userId)) || onlineUserIds.includes(rider.id)
   );
-  const hasCoords = rider.lat !== 0 || rider.lng !== 0;
-  const isFresh = hasCoords && Boolean(rider.lastPing && Date.now() - rider.lastPing <= 120_000);
+  const hasCoords = hasRiderCoords(rider);
+  const isFresh = isRiderFresh(rider, Date.now());
   const opStatus = rider.operationalStatus || rider.status;
   const operationalLabel =
     opStatus === 'active'
@@ -159,6 +223,7 @@ function RiderPopupContent({
 export function LiveMonitoringMap({
   riders,
   zones,
+  activeZoneId,
   height = '100%',
   focusRiderId,
   onMarkerClick,
@@ -177,30 +242,15 @@ export function LiveMonitoringMap({
   }, []);
 
   const { counts, liveCount } = useMemo(() => {
-    const now = Date.now();
-    let active = 0;
-    let idle = 0;
-    let violation = 0;
-    let staleOrOffline = 0;
-    let live = 0;
-    riders.forEach((r) => {
-      const hasCoords = r.lat !== 0 || r.lng !== 0;
-      const isFresh = hasCoords && Boolean(r.lastPing && now - r.lastPing <= 120_000);
-      if (isFresh) live++;
-
-      if (!isFresh) {
-        staleOrOffline++;
-      } else if (r.status === 'violation') {
-        violation++;
-      } else if (r.status === 'idle') {
-        idle++;
-      } else {
-        active++;
-      }
-    });
+    const summary = summarizeRiderCounts(riders, Date.now());
     return {
-      counts: { active, idle, violation, staleOrOffline },
-      liveCount: live
+      counts: {
+        active: summary.active,
+        idle: summary.idle,
+        violation: summary.violation,
+        staleOrOffline: summary.stale,
+      },
+      liveCount: summary.live,
     };
   }, [riders, tick]);
 
@@ -250,9 +300,9 @@ export function LiveMonitoringMap({
           ))}
 
         {riders.map((r) => {
-          if (r.lat === 0 && r.lng === 0) return null;
+          if (!hasRiderCoords(r)) return null;
           const zone = zones.find((z) => z.id === r.zoneId);
-          const isFresh = Boolean(r.lastPing && Date.now() - r.lastPing <= 120_000);
+          const isFresh = isRiderFresh(r, Date.now());
           return (
             <Marker
               key={r.id}
@@ -271,7 +321,13 @@ export function LiveMonitoringMap({
             </Marker>
           );
         })}
-        <MapController focusRiderId={focusRiderId} riders={riders} height={height} />
+        <MapController
+          focusRiderId={focusRiderId}
+          riders={riders}
+          zones={zones}
+          activeZoneId={activeZoneId}
+          height={height}
+        />
         {!compact && <ZoomControl position="bottomright" />}
       </MapContainer>
 
@@ -327,6 +383,16 @@ export function LiveMonitoringMap({
           title="Recenter"
         >
           <Crosshair className="w-4 h-4" />
+        </button>
+        <button
+          onClick={() =>
+            mapRef.current && fitViewportToRidersOrZone(mapRef.current, riders, zones, activeZoneId)
+          }
+          className="map-control-button rounded-md bg-white border border-border text-foreground hover:text-primary hover:border-primary/30 shadow-md flex items-center justify-center transition cursor-pointer"
+          aria-label="Fit riders"
+          title="Fit visible riders"
+        >
+          <Maximize2 className="w-4 h-4" />
         </button>
         <button
           onClick={() => setShowGeofences((v) => !v)}

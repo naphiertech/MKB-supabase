@@ -174,6 +174,7 @@ describe('Authoritative Password Policy Alignment', () => {
       zoneId: '',
       hubAccessScope: 'global',
       hubIds: [],
+      allowedModules: [],
       shift: 'morning',
       faceImage: null,
       faceDescriptor: null,

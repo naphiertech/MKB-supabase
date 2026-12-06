@@ -16,14 +16,35 @@ import { HRDetailsPanel } from '../components/hr/HRDetailsPanels';
 import { NeedsAttention } from '../components/hr/NeedsAttention';
 import { useAttendanceContextVersion } from '../hooks/useAttendanceContextVersion';
 import { useHub } from '../context/HubContext';
+import { useAuth } from '../hooks/useAuth';
+import { isPageAllowed } from '../lib/users/modulePermissions';
 
 interface HRDashboardProps {
   onNavigate: (page: 'monitoring' | 'attendance' | 'reports', params?: Record<string, string>) => void;
 }
 
 export function HRDashboard({ onNavigate }: HRDashboardProps) {
+  const { session } = useAuth();
   const { riders, violations } = useRealtimeLocation();
   const { selectedHubId } = useHub();
+  const canViewMonitoring = isPageAllowed({
+    role: 'hr',
+    page: 'monitoring',
+    isMainAdmin: session?.isMainAdmin,
+    allowedModules: session?.allowedModules,
+  });
+  const canViewAttendance = isPageAllowed({
+    role: 'hr',
+    page: 'attendance',
+    isMainAdmin: session?.isMainAdmin,
+    allowedModules: session?.allowedModules,
+  });
+  const canViewReports = isPageAllowed({
+    role: 'hr',
+    page: 'reports',
+    isMainAdmin: session?.isMainAdmin,
+    allowedModules: session?.allowedModules,
+  });
   const [kpis, setKpis] = useState({
     onDuty: 0,
     complete: 0,
@@ -33,7 +54,14 @@ export function HRDashboard({ onNavigate }: HRDashboardProps) {
   const [zonesList, setZonesList] = useState<Zone[]>([]);
   const [attendanceList, setAttendanceList] = useState<AttendancePresentationLog[]>([]);
   const [activeSummaryPanel, setActiveSummaryPanel] = useState<'on_duty' | 'complete' | 'absent' | 'pending' | null>(null);
-  const [workspaceView, setWorkspaceView] = useState<'ledger' | 'fleet'>('ledger');
+  const [workspaceView, setWorkspaceView] = useState<'ledger' | 'fleet'>(() =>
+    canViewAttendance ? 'ledger' : 'fleet',
+  );
+  useEffect(() => {
+    if (!canViewAttendance && workspaceView === 'ledger') {
+      setWorkspaceView('fleet');
+    }
+  }, [canViewAttendance, workspaceView]);
   const [zoneId, setZoneId] = useState('all');
   const [search, setSearch] = useState('');
   const [fleetStatus, setFleetStatus] = useState<RiderStatus | null>(null);
@@ -192,6 +220,8 @@ export function HRDashboard({ onNavigate }: HRDashboardProps) {
       <NeedsAttention
         attendanceLogs={attendanceList}
         violations={violations}
+        canViewAttendance={canViewAttendance}
+        canViewMonitoring={canViewMonitoring}
         onNavigate={onNavigate}
       />
 
@@ -201,9 +231,9 @@ export function HRDashboard({ onNavigate }: HRDashboardProps) {
         <section className="lg:col-span-7 xl:col-span-8 space-y-3 min-w-0" aria-label="Workforce roster">
           <div className="inline-flex p-0.5 rounded-md bg-panel-bg border border-border" role="tablist" aria-label="Workforce view">
             {([
-              { key: 'ledger', label: 'Attendance Ledger' },
-              { key: 'fleet', label: 'Live Fleet' },
-            ] as const).map((tab) => (
+              ...(canViewAttendance ? [{ key: 'ledger', label: 'Attendance Ledger' }] as const : []),
+              { key: 'fleet', label: 'Live Fleet' } as const,
+            ]).map((tab) => (
               <button
                 key={tab.key}
                 type="button"
@@ -219,7 +249,7 @@ export function HRDashboard({ onNavigate }: HRDashboardProps) {
             ))}
           </div>
 
-          {workspaceView === 'ledger' ? (
+          {workspaceView === 'ledger' && canViewAttendance ? (
             <HRAttendanceOverview
               logs={attendanceList}
               zones={zonesList}
@@ -254,18 +284,22 @@ export function HRDashboard({ onNavigate }: HRDashboardProps) {
             onZoneSelect={(id) => setZoneId(id ?? 'all')}
           />
 
-          <HRViolationSummary
-            violations={violations}
-            riders={riders}
-            onViewAll={() => onNavigate('monitoring')}
-          />
+          {canViewMonitoring && (
+            <HRViolationSummary
+              violations={violations}
+              riders={riders}
+              onViewAll={() => onNavigate('monitoring')}
+            />
+          )}
 
-          <div className="space-y-2">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground px-1 font-mono">
-              Quick Reports & Exports
+          {canViewReports && (
+            <div className="space-y-2">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground px-1 font-mono">
+                Quick Reports & Exports
+              </div>
+              <QuickReportShortcuts onSelect={handleQuickReport} layout="stack" />
             </div>
-            <QuickReportShortcuts onSelect={handleQuickReport} layout="stack" />
-          </div>
+          )}
         </aside>
       </div>
     </div>

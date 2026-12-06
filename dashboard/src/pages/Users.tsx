@@ -48,6 +48,7 @@ import {
   getStaffAvatarSignedUrl,
 } from '../services/users/userService';
 import { isStaffRole } from '../lib/users/staffProfilePolicy';
+import type { PageKey } from '../components/common/sidebar/sidebarNavigation';
 import { setUserHubAccess } from '../services/hubs/hubService';
 import { useHub } from '../context/HubContext';
 
@@ -157,8 +158,17 @@ export function Users({ onlineUserIds = [], onManageAssignment }: UsersProps) {
           employment_type?: string | null;
           date_of_hire?: string | null;
           notes?: string | null;
+          province?: string | null;
+          city?: string | null;
+          barangay?: string | null;
+          zip_code?: string | null;
+          street_address?: string | null;
+          emergency_contact_name?: string | null;
+          emergency_contact_phone?: string | null;
           employment_status?: string | null;
           hub_access_scope?: 'global' | 'assigned';
+          is_main_admin?: boolean | null;
+          allowed_modules?: string[] | null;
           user_hub_access?: { hub_id: string }[];
           archive_effective_date?: string | null;
           archive_reason?: string | null;
@@ -212,6 +222,8 @@ export function Users({ onlineUserIds = [], onManageAssignment }: UsersProps) {
             hubId: u.riders?.hub_id || null,
             hubAccessScope: u.hub_access_scope || 'assigned',
             authorizedHubIds: u.user_hub_access?.map((access) => access.hub_id) || [],
+            isMainAdmin: Boolean(u.is_main_admin),
+            allowedModules: Array.isArray(u.allowed_modules) ? (u.allowed_modules as PageKey[]) : null,
             status: u.status as UserStatus,
             employmentStatus: (u.employment_status || 'active') as EmploymentStatus,
             operationalStatus: u.role === 'rider' ? (u.riders?.status as AppUser['operationalStatus']) : null,
@@ -231,13 +243,13 @@ export function Users({ onlineUserIds = [], onManageAssignment }: UsersProps) {
             shift: u.riders?.shift ? u.riders.shift.toLowerCase() : '',
             faceImage: u.riders?.face_image_url || null,
             faceDescriptor: u.riders?.face_descriptor || null,
-            province: u.riders?.province || '',
-            city: u.riders?.city || '',
-            barangay: u.riders?.barangay || '',
-            zipCode: u.riders?.zip_code || '',
-            streetAddress: u.riders?.street_address || '',
-            emergencyContactName: u.riders?.emergency_contact_name || '',
-            emergencyContactPhone: u.riders?.emergency_contact_phone || '',
+            province: u.province || u.riders?.province || '',
+            city: u.city || u.riders?.city || '',
+            barangay: u.barangay || u.riders?.barangay || '',
+            zipCode: u.zip_code || u.riders?.zip_code || '',
+            streetAddress: u.street_address || u.riders?.street_address || '',
+            emergencyContactName: u.emergency_contact_name || u.riders?.emergency_contact_name || '',
+            emergencyContactPhone: u.emergency_contact_phone || u.riders?.emergency_contact_phone || '',
             employmentType: u.employment_type || u.riders?.employment_type || '',
             dateOfHire: u.date_of_hire || u.riders?.date_of_hire || '',
             vehicleType: u.riders?.vehicle_type || '',
@@ -543,7 +555,18 @@ export function Users({ onlineUserIds = [], onManageAssignment }: UsersProps) {
                   contact: savedUser.contact,
                   employmentType: savedUser.employmentType,
                   dateOfHire: savedUser.dateOfHire,
-                  notes: savedUser.notes
+                  notes: savedUser.notes,
+                  province: savedUser.province,
+                  city: savedUser.city,
+                  barangay: savedUser.barangay,
+                  zipCode: savedUser.zipCode,
+                  streetAddress: savedUser.streetAddress,
+                  emergencyContactName: savedUser.emergencyContactName,
+                  emergencyContactPhone: savedUser.emergencyContactPhone,
+                  allowedModules:
+                    session?.isMainAdmin && savedUser.role !== 'rider' && !editing?.isMainAdmin
+                      ? savedUser.allowedModules
+                      : undefined,
                 });
 
                 logActivity({
@@ -648,7 +671,18 @@ export function Users({ onlineUserIds = [], onManageAssignment }: UsersProps) {
                     employmentType: savedUser.employmentType,
                     dateOfHire: savedUser.dateOfHire,
                     notes: savedUser.notes,
-                    hubAccessScope: savedUser.hubAccessScope
+                    province: savedUser.province,
+                    city: savedUser.city,
+                    barangay: savedUser.barangay,
+                    zipCode: savedUser.zipCode,
+                    streetAddress: savedUser.streetAddress,
+                    emergencyContactName: savedUser.emergencyContactName,
+                    emergencyContactPhone: savedUser.emergencyContactPhone,
+                    hubAccessScope: savedUser.hubAccessScope,
+                    allowedModules:
+                      session?.isMainAdmin && savedUser.role !== 'rider'
+                        ? savedUser.allowedModules
+                        : undefined,
                   });
 
                   if (savedUser.role !== 'rider' && currentUserRole === 'admin') {
@@ -689,6 +723,7 @@ export function Users({ onlineUserIds = [], onManageAssignment }: UsersProps) {
           <EmployeeDetails
             user={selectedUser}
             zones={zonesList}
+            hubs={hubs}
             onManageAssignment={onManageAssignment}
             onClose={() => {
               setView('list');

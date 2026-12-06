@@ -17,6 +17,7 @@ import { logoutCurrentSessionLocally } from '../services/auth/authSecurity';
 import { clearRiderSensitiveCache } from '../services/riders/riderCacheService';
 import { getStaffAvatarSignedUrl } from '../services/users/userService';
 import { isStaffRole } from '../lib/users/staffProfilePolicy';
+import type { PageKey } from '../components/common/sidebar/sidebarNavigation';
 
 const STORAGE_KEY = "attenrider.session.v1";
 
@@ -32,6 +33,26 @@ export interface Session {
   employmentStatus: EmploymentStatus;
   hubAccessScope: 'global' | 'assigned';
   employmentType?: string;
+  isMainAdmin?: boolean;
+  allowedModules?: PageKey[] | null;
+}
+
+const USER_SESSION_SELECT =
+  "full_name, role, status, rider_id, employment_status, hub_access_scope, employment_type, is_main_admin, allowed_modules";
+
+function normalizeAllowedModules(raw: unknown): PageKey[] | null {
+  return Array.isArray(raw) ? (raw as PageKey[]) : null;
+}
+
+function sameAllowedModules(
+  a: PageKey[] | null | undefined,
+  b: PageKey[] | null | undefined,
+): boolean {
+  const normA = a ?? null;
+  const normB = b ?? null;
+  if (normA === normB) return true;
+  if (!normA || !normB || normA.length !== normB.length) return false;
+  return normA.every((value, index) => value === normB[index]);
 }
 
 export function isProfileLoginBlocked(profile: {
@@ -55,7 +76,9 @@ function readSession(): Session | null {
       accountStatus: parsed.accountStatus || 'active',
       employmentStatus: parsed.employmentStatus || 'active',
       hubAccessScope: parsed.hubAccessScope || 'assigned',
-      employmentType: parsed.employmentType
+      employmentType: parsed.employmentType,
+      isMainAdmin: Boolean(parsed.isMainAdmin),
+      allowedModules: normalizeAllowedModules(parsed.allowedModules),
     };
   } catch {
     return null;
@@ -83,6 +106,9 @@ let hasInitialized = false;
 let authReady = false;
 let isPasswordSignInPending = false;
 let verifyingAuthUserId: string | null = null;
+let permissionChannel: ReturnType<typeof supabase.channel> | null = null;
+let permissionChannelUserId: string | null = null;
+let permissionChannelRefCount = 0;
 
 function emit() {
   listeners.forEach((l) => l(currentSession));
@@ -101,7 +127,42 @@ function isSameSession(a: Session | null, b: Session | null): boolean {
     && a.employmentStatus === b.employmentStatus
     && a.hubAccessScope === b.hubAccessScope
     && a.employmentType === b.employmentType
+    && Boolean(a.isMainAdmin) === Boolean(b.isMainAdmin)
+    && sameAllowedModules(a.allowedModules, b.allowedModules)
   );
+}
+
+interface UserSessionProfileRow {
+  full_name: string;
+  role: string;
+  status: string;
+  rider_id: string | null;
+  employment_status: string;
+  hub_access_scope: string;
+  employment_type?: string | null;
+  is_main_admin?: boolean | null;
+  allowed_modules?: unknown;
+}
+
+function buildSessionFromProfile(
+  id: string,
+  email: string,
+  profile: UserSessionProfileRow,
+  fallbackEmploymentType?: string,
+): Session {
+  return {
+    id,
+    email,
+    fullName: profile.full_name,
+    role: profile.role as Role,
+    riderId: profile.rider_id || undefined,
+    accountStatus: profile.status as UserStatus,
+    employmentStatus: profile.employment_status as EmploymentStatus,
+    hubAccessScope: profile.hub_access_scope as 'global' | 'assigned',
+    employmentType: profile.employment_type || fallbackEmploymentType || undefined,
+    isMainAdmin: Boolean(profile.is_main_admin),
+    allowedModules: normalizeAllowedModules(profile.allowed_modules),
+  };
 }
 
 function applySession(next: Session | null) {
@@ -146,7 +207,7 @@ async function verifyAndApplyAuthenticatedUser(authUser: {
   try {
     const { data: profile, error } = await supabase
       .from("users")
-      .select("full_name, role, status, rider_id, employment_status, hub_access_scope, employment_type")
+      .select(USER_SESSION_SELECT)
       .eq("id", authUser.id)
       .single();
 
@@ -194,17 +255,7 @@ async function verifyAndApplyAuthenticatedUser(authUser: {
       return;
     }
 
-    const next: Session = {
-      id: authUser.id,
-      email: authUser.email ?? "",
-      fullName: profile.full_name,
-      role: profile.role as Role,
-      riderId: profile.rider_id || undefined,
-      accountStatus: profile.status as UserStatus,
-      employmentStatus: profile.employment_status as EmploymentStatus,
-      hubAccessScope: profile.hub_access_scope as 'global' | 'assigned',
-      employmentType: profile.employment_type || undefined,
-    };
+    const next = buildSessionFromProfile(authUser.id, authUser.email ?? "", profile);
     applySession(next);
     markAuthReady();
 
@@ -225,23 +276,13 @@ async function reconcileCurrentSession(authUser: { id: string; email?: string | 
 
   const { data: profile, error } = await supabase
     .from('users')
-    .select('full_name, role, status, rider_id, employment_status, hub_access_scope, employment_type')
+    .select(USER_SESSION_SELECT)
     .eq('id', authUser.id)
     .single();
 
   if (error || !profile || isProfileLoginBlocked(profile)) return;
 
-  const next: Session = {
-    id: authUser.id,
-    email: authUser.email ?? currentSession.email,
-    fullName: profile.full_name,
-    role: profile.role as Role,
-    riderId: profile.rider_id || undefined,
-    accountStatus: profile.status as UserStatus,
-    employmentStatus: profile.employment_status as EmploymentStatus,
-    hubAccessScope: profile.hub_access_scope as 'global' | 'assigned',
-    employmentType: profile.employment_type || undefined,
-  };
+  const next = buildSessionFromProfile(authUser.id, authUser.email ?? currentSession.email, profile);
   if (!currentSession || currentSession.id !== authUser.id) return;
   applySession(next);
 }
@@ -253,23 +294,18 @@ if (typeof window !== "undefined") {
     try {
       const { data: profile, error } = await supabase
         .from("users")
-        .select("full_name, role, status, rider_id, employment_status, hub_access_scope")
+        .select(USER_SESSION_SELECT)
         .eq("id", currentSession.id)
         .single();
 
       if (!error && profile) {
         const { data: { session: supabaseSession } } = await supabase.auth.getSession();
-        const next: Session = {
-          id: currentSession.id,
-          email: supabaseSession?.user?.email ?? currentSession.email,
-          fullName: profile.full_name,
-          role: profile.role as Role,
-          riderId: profile.rider_id || undefined,
-          accountStatus: profile.status as UserStatus,
-          employmentStatus: profile.employment_status as EmploymentStatus,
-          hubAccessScope: profile.hub_access_scope as 'global' | 'assigned',
-          employmentType: currentSession.employmentType,
-        };
+        const next = buildSessionFromProfile(
+          currentSession.id,
+          supabaseSession?.user?.email ?? currentSession.email,
+          profile,
+          currentSession.employmentType,
+        );
         applySession(next);
       }
     } catch (err) {
@@ -337,6 +373,73 @@ export function useAuth() {
     };
   }, []);
 
+  useEffect(() => {
+    const sessionId = session?.id ?? null;
+    if (!sessionId || session?.role === "rider" || typeof supabase.channel !== "function") {
+      return;
+    }
+
+    if (permissionChannel && permissionChannelUserId !== sessionId) {
+      supabase.removeChannel?.(permissionChannel);
+      permissionChannel = null;
+      permissionChannelUserId = null;
+      permissionChannelRefCount = 0;
+    }
+
+    if (!permissionChannel) {
+      const channel = supabase.channel(`user-permissions-${sessionId}`);
+      channel
+        .on(
+          "postgres_changes",
+          { event: "UPDATE", schema: "public", table: "users", filter: `id=eq.${sessionId}` },
+          (payload: { new?: Record<string, unknown> }) => {
+            if (!currentSession || currentSession.id !== sessionId) return;
+            const row = payload.new;
+            if (!row || typeof row.role !== "string" || typeof row.status !== "string" || typeof row.employment_status !== "string") {
+              return;
+            }
+            const profileRow: UserSessionProfileRow = {
+              full_name: typeof row.full_name === "string" ? row.full_name : currentSession.fullName,
+              role: row.role,
+              status: row.status,
+              rider_id: typeof row.rider_id === "string" || row.rider_id === null ? row.rider_id : currentSession.riderId ?? null,
+              employment_status: row.employment_status,
+              hub_access_scope: typeof row.hub_access_scope === "string" ? row.hub_access_scope : currentSession.hubAccessScope,
+              employment_type: typeof row.employment_type === "string" || row.employment_type === null ? row.employment_type : currentSession.employmentType ?? null,
+              is_main_admin: typeof row.is_main_admin === "boolean" ? row.is_main_admin : currentSession.isMainAdmin,
+              allowed_modules: row.allowed_modules,
+            };
+            if (isProfileLoginBlocked(profileRow)) {
+              void supabase.auth.signOut().catch(() => undefined);
+              applySession(null);
+              return;
+            }
+            const next = buildSessionFromProfile(
+              currentSession.id,
+              currentSession.email,
+              profileRow,
+              currentSession.employmentType,
+            );
+            applySession(next);
+          },
+        )
+        .subscribe();
+      permissionChannel = channel;
+      permissionChannelUserId = sessionId;
+    }
+    permissionChannelRefCount += 1;
+
+    return () => {
+      permissionChannelRefCount = Math.max(0, permissionChannelRefCount - 1);
+      if (permissionChannelRefCount === 0 && permissionChannel) {
+        const ch = permissionChannel;
+        permissionChannel = null;
+        permissionChannelUserId = null;
+        supabase.removeChannel?.(ch);
+      }
+    };
+  }, [session?.id, session?.role]);
+
   // Background revalidation on startup/refresh with Offline Device Gatekeeping
   useEffect(() => {
     let active = true;
@@ -402,7 +505,7 @@ export function useAuth() {
         // Fetch latest profile status & details
         const { data: profile, error } = await supabase
           .from("users")
-          .select("full_name, role, status, rider_id, employment_status, hub_access_scope, employment_type")
+          .select(USER_SESSION_SELECT)
           .eq("id", supabaseSession.user.id)
           .single();
 
@@ -494,17 +597,11 @@ export function useAuth() {
         }
 
         if (active) {
-          const next: Session = {
-            id: supabaseSession.user.id,
-            email: supabaseSession.user.email ?? "",
-            fullName: profile.full_name,
-            role: profile.role as Role,
-            riderId: profile.rider_id || undefined,
-            accountStatus: profile.status as UserStatus,
-            employmentStatus: profile.employment_status as EmploymentStatus,
-            hubAccessScope: profile.hub_access_scope as 'global' | 'assigned',
-            employmentType: profile.employment_type || undefined,
-          };
+          const next = buildSessionFromProfile(
+            supabaseSession.user.id,
+            supabaseSession.user.email ?? "",
+            profile,
+          );
           applySession(next);
 
           // Safely record user active session timestamp
@@ -591,7 +688,7 @@ export function useAuth() {
 
         const { data: profile, error: profileError } = await supabase
           .from("users")
-          .select("full_name, role, status, rider_id, employment_status, hub_access_scope, employment_type")
+          .select(USER_SESSION_SELECT)
           .eq("id", authData.user.id)
           .single();
 
@@ -716,17 +813,11 @@ export function useAuth() {
           }
         }
 
-        const next: Session = {
-          id: authData.user.id,
-          email: authData.user.email ?? "",
-          fullName: profile.full_name,
-          role: profile.role as Role,
-          riderId: profile.rider_id || undefined,
-          accountStatus: profile.status as UserStatus,
-          employmentStatus: profile.employment_status as EmploymentStatus,
-          hubAccessScope: profile.hub_access_scope as 'global' | 'assigned',
-          employmentType: profile.employment_type || undefined,
-        };
+        const next = buildSessionFromProfile(
+          authData.user.id,
+          authData.user.email ?? "",
+          profile,
+        );
 
         applySession(next);
         markAuthReady();

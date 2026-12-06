@@ -2,6 +2,7 @@ import { supabase } from '../../lib/supabaseClient';
 import { FACE_MATCH_THRESHOLD, verifyFaceIdentity } from '../../lib/faceAi';
 import { getSelectedHubId } from '../../lib/hubWorkspaceState';
 import { validatePasswordPolicy } from '../auth/authSecurity';
+import type { PageKey } from '../../components/common/sidebar/sidebarNavigation';
 
 export interface EmployeeDuplicateCheckParams {
   mkbRiderId?: string;
@@ -161,7 +162,15 @@ export interface UserProfileUpdateInput {
   employmentType?: string | null;
   dateOfHire?: string | null;
   notes?: string | null;
+  province?: string | null;
+  city?: string | null;
+  barangay?: string | null;
+  zipCode?: string | null;
+  streetAddress?: string | null;
+  emergencyContactName?: string | null;
+  emergencyContactPhone?: string | null;
   hubAccessScope?: 'global' | 'assigned';
+  allowedModules?: PageKey[] | null;
 }
 
 export interface RiderProfileInput {
@@ -206,19 +215,31 @@ export const getUsersAndRiders = async () => {
 
 // Update user table profile details
 export const updateUserProfile = async (userId: string, input: UserProfileUpdateInput) => {
+  const payload: Record<string, unknown> = {
+    full_name: input.name,
+    role: input.role,
+    contact: input.contact || null,
+    employment_type: input.employmentType || null,
+    date_of_hire: input.dateOfHire || null,
+    notes: input.notes || null,
+  };
+  if (input.province !== undefined) payload.province = input.province?.trim() || null;
+  if (input.city !== undefined) payload.city = input.city?.trim() || null;
+  if (input.barangay !== undefined) payload.barangay = input.barangay?.trim() || null;
+  if (input.zipCode !== undefined) payload.zip_code = input.zipCode?.trim() || null;
+  if (input.streetAddress !== undefined) payload.street_address = input.streetAddress?.trim() || null;
+  if (input.emergencyContactName !== undefined) payload.emergency_contact_name = input.emergencyContactName?.trim() || null;
+  if (input.emergencyContactPhone !== undefined) payload.emergency_contact_phone = input.emergencyContactPhone?.trim() || null;
+  if (input.allowedModules !== undefined) {
+    payload.allowed_modules = input.role === 'rider' ? null : input.allowedModules;
+  }
+
   const { error } = await supabase
     .from('users')
-    .update({
-      full_name: input.name,
-      role: input.role,
-      contact: input.contact || null,
-      employment_type: input.employmentType || null,
-      date_of_hire: input.dateOfHire || null,
-      notes: input.notes || null
-    })
+    .update(payload)
     .eq('id', userId);
 
-  if (error) throw error;
+  if (error) throw formatPostgresError(error);
 };
 
 // Fetch linked rider_id for a user ID
@@ -338,21 +359,33 @@ export const deleteRiderProfile = async (riderId: string) => {
 
 // Insert profile record referencing Auth UUID
 export const createUserProfile = async (userId: string, riderId: string | null, input: UserProfileUpdateInput & { email: string }) => {
+  const payload: Record<string, unknown> = {
+    id: userId,
+    full_name: input.name,
+    email: input.email,
+    role: input.role,
+    contact: input.contact || null,
+    rider_id: riderId,
+    status: input.status || 'active',
+    employment_type: input.employmentType || null,
+    date_of_hire: input.dateOfHire || null,
+    notes: input.notes || null,
+    province: input.province?.trim() || null,
+    city: input.city?.trim() || null,
+    barangay: input.barangay?.trim() || null,
+    zip_code: input.zipCode?.trim() || null,
+    street_address: input.streetAddress?.trim() || null,
+    emergency_contact_name: input.emergencyContactName?.trim() || null,
+    emergency_contact_phone: input.emergencyContactPhone?.trim() || null,
+    hub_access_scope: input.role === 'rider' ? 'assigned' : input.hubAccessScope || 'global',
+  };
+  if (input.allowedModules !== undefined && input.role !== 'rider') {
+    payload.allowed_modules = input.allowedModules;
+  }
+
   const { error } = await supabase
     .from('users')
-    .insert({
-      id: userId,
-      full_name: input.name,
-      email: input.email,
-      role: input.role,
-      contact: input.contact || null,
-      rider_id: riderId,
-      status: input.status || 'active',
-      employment_type: input.employmentType || null,
-      date_of_hire: input.dateOfHire || null,
-      notes: input.notes || null,
-      hub_access_scope: input.role === 'rider' ? 'assigned' : input.hubAccessScope || 'global'
-    });
+    .insert(payload);
 
   if (error) throw formatPostgresError(error);
 };

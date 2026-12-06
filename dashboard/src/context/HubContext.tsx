@@ -23,7 +23,7 @@ export function HubProvider({ children }: { children: ReactNode }) {
   const [readyUserId, setReadyUserId] = useState<string | null | undefined>(undefined);
   const sessionId = session?.id ?? null;
   const sessionRole = session?.role ?? null;
-  const canSelectAll = sessionRole === 'admin' || session?.hubAccessScope === 'global';
+  const canSelectAll = Boolean(session?.isMainAdmin) || session?.hubAccessScope === 'global';
   const isReady = authReady && readyUserId === sessionId;
 
   const selectHub = useCallback((hubId: string | null) => {

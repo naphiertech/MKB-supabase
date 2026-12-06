@@ -122,6 +122,20 @@ describe('MKBRidertrack Skeleton Loading Optimization Suite', () => {
       });
       expect(container.querySelector('[aria-label="Loading Parcel Data Import"]')).not.toBeNull();
     });
+
+    it('specifically verifies monitoring renders aligned rail, framed map, and bottom incident ticker skeleton', () => {
+      act(() => {
+        root.render(<DashboardSkeleton page="monitoring" role="admin" />);
+      });
+      const rootStatus = container.querySelector<HTMLElement>('[role="status"][aria-label="Loading Live Monitoring"]');
+      expect(rootStatus).not.toBeNull();
+      expect(rootStatus?.className).toContain('w-full');
+      expect(rootStatus?.className).toContain('min-w-0');
+      expect(rootStatus?.className).toContain('max-w-none');
+      expect(container.querySelector('[data-testid="live-monitoring-skeleton-rail"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="live-monitoring-skeleton-map"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="live-monitoring-skeleton-ticker"]')).not.toBeNull();
+    });
   });
 
   describe('Phase 3 & Users Registry Skeleton', () => {

@@ -60,13 +60,24 @@ Deno.serve(async (request: Request) => {
     { data: target, error: targetError },
     { data: targetAuthData, error: targetAuthError },
   ] = await Promise.all([
-    adminClient.from('users').select('id, full_name, role, status, employment_status').eq('id', callerAuth.user.id).single(),
-    adminClient.from('users').select('id, full_name, role, status, employment_status').eq('id', userId).single(),
+    adminClient.from('users').select('id, full_name, role, status, employment_status, is_main_admin, allowed_modules').eq('id', callerAuth.user.id).single(),
+    adminClient.from('users').select('id, full_name, role, status, employment_status, is_main_admin').eq('id', userId).single(),
     adminClient.auth.admin.getUserById(userId),
   ]);
   if (callerError || !caller) return json({ ok: false, error: 'Caller profile was not found.' }, 403);
   if (targetError || !target) return json({ ok: false, error: 'Target user was not found.' }, 404);
   if (targetAuthError || !targetAuthData.user) return json({ ok: false, error: 'Target Auth user was not found.' }, 404);
+
+  const callerHasUsersModule =
+    Boolean(caller.is_main_admin)
+    || caller.allowed_modules == null
+    || (Array.isArray(caller.allowed_modules) && caller.allowed_modules.includes('users'));
+  if (!callerHasUsersModule) {
+    return json({ ok: false, error: 'Your account does not have permission to access User & Staff Directory.' }, 403);
+  }
+  if (target.is_main_admin && !caller.is_main_admin && (validatedAction === 'suspend' || validatedAction === 'archive')) {
+    return json({ ok: false, error: 'Only the Main Admin can manage the Main Admin account.' }, 403);
+  }
   const targetWasBanned = Boolean(
     targetAuthData.user.banned_until
     && new Date(targetAuthData.user.banned_until).getTime() > Date.now()

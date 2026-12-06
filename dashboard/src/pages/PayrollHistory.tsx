@@ -1,7 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  History,
   Search,
   Calendar,
   Layers,
@@ -17,7 +16,6 @@ import {
   BarChart2
 } from 'lucide-react';
 import { supabase } from '../lib/supabaseClient';
-import { PayrollStatus } from '../types/payroll';
 import {
   buildPayslipDocumentData,
   exportCutoffSummaryCSV,
@@ -35,95 +33,22 @@ import {
   calculatePayrollRecordTotals,
   payslipAdjustmentsFromRecord,
 } from '../lib/payroll/payrollAdjustments';
-import { formatPayrollPeriod } from '../lib/payroll/payrollCalendar';
+import {
+  derivePayrollHistoryState,
+  type HistoricalRecord,
+  type CutoffSummaryGroup,
+} from '../lib/payroll/payrollHistoryModel';
 
-export interface HistoricalRecord {
-  id: string;
-  rider_id: string;
-  cutoff_start: string;
-  cutoff_end: string;
-  total_parcels: number;
-  rate_per_parcel: number;
-  gross_pay: number;
-  standard_parcels: number | null;
-  heavy_parcels: number | null;
-  standard_earnings: number | null;
-  heavy_earnings: number | null;
-  rate_configuration_id: string | null;
-  calculation_version: number | null;
-  snapshot_finalized_at: string | null;
-  other_earnings: number | null;
-  fm_pickup_count: number | null;
-  fm_pickup_amount: number;
-  deductions: number | null;
-  late_onhold: number | null;
-  late_remittance: number | null;
-  adjustment_snapshot: unknown;
-  adjustment_snapshot_version: number | null;
-  adjustment_source_version: number;
-  total_earnings_snapshot: number | null;
-  total_deductions_snapshot: number | null;
-  net_pay_snapshot: number | null;
-  notes: string | null;
-  status: PayrollStatus;
-  created_at: string;
-  updated_at: string;
-  processed_at: string | null;
-  submitted_by: string | null;
-  submitted_at: string | null;
-  submitted_by_name_snapshot: string | null;
-  submitted_by_email_snapshot: string | null;
-  approved_by: string | null;
-  paid_at: string | null;
-  approved_at: string | null;
-  approved_by_name_snapshot: string | null;
-  approved_by_email_snapshot: string | null;
-  rejected_by: string | null;
-  rejected_at: string | null;
-  rejected_by_name_snapshot: string | null;
-  rejected_by_email_snapshot: string | null;
-  rejection_reason: string | null;
-  returned_by: string | null;
-  returned_at: string | null;
-  returned_by_name_snapshot: string | null;
-  returned_by_email_snapshot: string | null;
-  paid_by: string | null;
-  paid_by_name_snapshot: string | null;
-  paid_by_email_snapshot: string | null;
-  riders: {
-    id: string;
-    name: string;
-    mkb_id: string;
-    avatar_url: string | null;
-    zone_id: string | null;
-    zones: { name: string } | null;
-  };
-  submitted_user?: { full_name: string; email?: string } | null;
-  approved_user?: { full_name: string; email?: string } | null;
-  rejected_user?: { full_name: string; email?: string } | null;
-  returned_user?: { full_name: string; email?: string } | null;
-  paid_user?: { full_name: string; email?: string } | null;
-  payroll_delivery_lines: Array<{
-    date: string; standard_delivered: number; heavy_delivered: number; failed: number; returned: number;
-    applied_standard_rate: number; applied_heavy_rate: number; standard_earnings: number; heavy_earnings: number;
-    gross_delivery_pay: number; rate_configuration_id: string | null; calculation_version: number;
-  }>;
-}
+export type { HistoricalRecord, CutoffSummaryGroup };
 
-export interface CutoffSummaryGroup {
-  cutoffKey: string;
-  cutoffStart: string;
-  cutoffEnd: string;
-  label: string;
-  recordCount: number;
-  totalParcels: number;
-  totalGross: number;
-  totalNet: number;
-  statusCount: Record<string, number>;
-  latestUpdate: string;
-  paidAt: string | null;
-  records: HistoricalRecord[];
-}
+const STATUS_PILL_CLASSES: Record<string, string> = {
+  paid: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+  approved: 'border-sky-200 bg-sky-50 text-sky-700',
+  pending: 'border-amber-200 bg-amber-50 text-amber-700',
+  rejected: 'border-rose-200 bg-rose-50 text-rose-700',
+  flagged: 'border-rose-200 bg-rose-50 text-rose-700',
+  draft: 'border-border bg-white text-muted-foreground',
+};
 
 function phpFmt(n: number) {
   return `₱${n.toLocaleString('en-PH', {
@@ -240,22 +165,22 @@ export function PayrollHistory({ role = 'payroll' }: PayrollHistoryProps) {
     loadHistoryData();
   }, []);
 
-  // Distinct Cutoff Periods for Dropdowns
-  const distinctCutoffs = useMemo(() => {
-    const map = new Map<string, { start: string; end: string; label: string }>();
-    for (const r of records) {
-      if (!r.cutoff_start) continue;
-      const key = `${r.cutoff_start}_${r.cutoff_end}`;
-      if (!map.has(key)) {
-        map.set(key, {
-          start: r.cutoff_start,
-          end: r.cutoff_end,
-          label: formatPayrollPeriod(r.cutoff_start, r.cutoff_end),
-        });
-      }
-    }
-    return Array.from(map.entries()).map(([key, val]) => ({ key, ...val }));
-  }, [records]);
+  const {
+    distinctCutoffs,
+    filteredRecords,
+    cutoffGroups,
+    kpiTotals,
+    comparisonData,
+  } = useMemo(
+    () =>
+      derivePayrollHistoryState({
+        records,
+        filters: { search, statusFilter, cutoffFilter, zoneFilter },
+        compareCutoffA,
+        compareCutoffB,
+      }),
+    [records, search, statusFilter, cutoffFilter, zoneFilter, compareCutoffA, compareCutoffB],
+  );
 
   // Set default comparison cutoffs once data loads
   useEffect(() => {
@@ -268,124 +193,6 @@ export function PayrollHistory({ role = 'payroll' }: PayrollHistoryProps) {
       }
     }
   }, [distinctCutoffs, compareCutoffA]);
-
-  // Filtered Detailed Records
-  const filteredRecords = useMemo(() => {
-    return records.filter(r => {
-      // Search
-      const searchLower = search.toLowerCase().trim();
-      const riderName = r.riders?.name || '';
-      const mkbId = r.riders?.mkb_id || '';
-      const cutoffStr = `${r.cutoff_start} ${r.cutoff_end}`;
-      const matchesSearch =
-        !searchLower ||
-        riderName.toLowerCase().includes(searchLower) ||
-        mkbId.toLowerCase().includes(searchLower) ||
-        cutoffStr.toLowerCase().includes(searchLower) ||
-        (r.status || '').toLowerCase().includes(searchLower);
-
-      // Status
-      const matchesStatus =
-        statusFilter === 'all' || (r.status || '').toLowerCase() === statusFilter.toLowerCase();
-
-      // Cutoff
-      const matchesCutoff =
-        cutoffFilter === 'all' || `${r.cutoff_start}_${r.cutoff_end}` === cutoffFilter;
-
-      // Zone
-      const matchesZone =
-        zoneFilter === 'all' || r.riders?.zone_id === zoneFilter;
-
-      return matchesSearch && matchesStatus && matchesCutoff && matchesZone;
-    });
-  }, [records, search, statusFilter, cutoffFilter, zoneFilter]);
-
-  // Grouped Cutoff Summaries
-  const cutoffGroups = useMemo(() => {
-    const map = new Map<string, CutoffSummaryGroup>();
-
-    for (const r of filteredRecords) {
-      const key = `${r.cutoff_start}_${r.cutoff_end}`;
-      const label = formatPayrollPeriod(r.cutoff_start, r.cutoff_end);
-
-      const net = computeNetPay(r);
-      const gross = Number(r.gross_pay || 0);
-      const parcels = Number(r.total_parcels || 0);
-
-      const existing = map.get(key) || {
-        cutoffKey: key,
-        cutoffStart: r.cutoff_start,
-        cutoffEnd: r.cutoff_end,
-        label,
-        recordCount: 0,
-        totalParcels: 0,
-        totalGross: 0,
-        totalNet: 0,
-        statusCount: {},
-        latestUpdate: r.updated_at,
-        paidAt: r.paid_at,
-        records: []
-      };
-
-      existing.recordCount += 1;
-      existing.totalParcels += parcels;
-      existing.totalGross += gross;
-      existing.totalNet += net;
-      existing.records.push(r);
-
-      const st = r.status || 'draft';
-      existing.statusCount[st] = (existing.statusCount[st] || 0) + 1;
-      if (r.paid_at && !existing.paidAt) existing.paidAt = r.paid_at;
-      if (new Date(r.updated_at) > new Date(existing.latestUpdate)) {
-        existing.latestUpdate = r.updated_at;
-      }
-
-      map.set(key, existing);
-    }
-
-    return Array.from(map.values());
-  }, [filteredRecords]);
-
-  // Aggregated Summary Stats over Filtered Data
-  const kpiTotals = useMemo(() => {
-    const totalCutoffs = cutoffGroups.length;
-    const totalRecords = filteredRecords.length;
-    const totalParcels = filteredRecords.reduce((s, r) => s + Number(r.total_parcels || 0), 0);
-    const totalGross = filteredRecords.reduce((s, r) => s + Number(r.gross_pay || 0), 0);
-    const totalNet = filteredRecords.reduce((s, r) => s + computeNetPay(r), 0);
-
-    return {
-      totalCutoffs,
-      totalRecords,
-      totalParcels,
-      totalGross,
-      totalNet
-    };
-  }, [cutoffGroups, filteredRecords]);
-
-  // Comparison Computation
-  const comparisonData = useMemo(() => {
-    const groupA = cutoffGroups.find(g => g.cutoffKey === compareCutoffA);
-    const groupB = cutoffGroups.find(g => g.cutoffKey === compareCutoffB);
-
-    if (!groupA || !groupB) return null;
-
-    const parcelsDiff = groupA.totalParcels - groupB.totalParcels;
-    const grossDiff = groupA.totalGross - groupB.totalGross;
-    const netDiff = groupA.totalNet - groupB.totalNet;
-    const ridersDiff = groupA.recordCount - groupB.recordCount;
-
-    return {
-      groupA,
-      groupB,
-      parcelsDiff,
-      grossDiff,
-      netDiff,
-      ridersDiff,
-      parcelsPct: groupB.totalParcels ? Math.round((parcelsDiff / groupB.totalParcels) * 100) : 0,
-      netPct: groupB.totalNet ? Math.round((netDiff / groupB.totalNet) * 100) : 0
-    };
-  }, [cutoffGroups, compareCutoffA, compareCutoffB]);
 
   // Export Cutoff Records to CSV / XLSX / PDF
   const handleExportCutoff = (group: CutoffSummaryGroup, format: 'csv' | 'xlsx' | 'pdf') => {
@@ -417,71 +224,68 @@ export function PayrollHistory({ role = 'payroll' }: PayrollHistoryProps) {
   if (loading && !hasLoadedRef.current) return <PayrollHistorySkeleton />;
 
   return (
-    <div className="dashboard-page space-y-5">
+    <div className="dashboard-page space-y-4">
 
-      {/* Archive context and actions; the app shell owns the page title. */}
-      <div className="ui-toolbar">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      {/* SUMMARY STATS + ARCHIVE CONTROLS */}
+      <div className="bg-white border border-border rounded-xl p-4 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b border-border">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-accent text-primary text-[10.5px] font-bold tracking-wide uppercase">
-              <History className="w-3.5 h-3.5" />
-              Historical Archive
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-panel-bg text-muted-foreground border border-border text-[10.5px] font-semibold">
+              <Lock className="w-3 h-3 text-primary" aria-hidden="true" />
+              Read-Only Archive · {role.toUpperCase()}
             </span>
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-panel-bg text-muted-foreground border border-border text-[10.5px] font-semibold">
-              <Lock className="w-3 h-3 text-primary" />
-              Read-Only Archive ({role.toUpperCase()})
+            <span className="text-[11px] font-mono text-muted-foreground">
+              {kpiTotals.totalCutoffs} {kpiTotals.totalCutoffs === 1 ? 'period' : 'periods'} · {kpiTotals.totalRecords} worksheets
             </span>
           </div>
 
           <button
+            type="button"
             onClick={loadHistoryData}
-            className="ui-button-secondary h-8 shrink-0 text-xs"
+            className="ui-button-secondary h-8 min-h-8 shrink-0 px-3 text-xs"
           >
-            <Loader2 className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : 'hidden'}`} />
+            <Loader2 className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : 'hidden'}`} aria-hidden="true" />
             Refresh Archive
           </button>
         </div>
-      </div>
 
-      {/* SUMMARY STATS ROW */}
-      <div className="bg-white border border-border rounded-xl p-4 shadow-sm">
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 divide-y md:divide-y-0 md:divide-x divide-border">
           <div className="space-y-0.5">
             <span className="text-[10.5px] uppercase font-bold text-muted-foreground tracking-wider flex items-center gap-1.5">
-              <Calendar className="w-3 h-3 text-primary" />
+              <Calendar className="w-3 h-3 text-primary" aria-hidden="true" />
               Historical Cutoffs
             </span>
-            <div className="text-lg font-black text-foreground">
-              {kpiTotals.totalCutoffs} <span className="text-xs text-subtle-text font-normal">periods ({kpiTotals.totalRecords} records)</span>
+            <div className="text-lg font-black text-foreground font-mono tabular-nums">
+              {kpiTotals.totalCutoffs} <span className="text-xs text-subtle-text font-sans font-normal">({kpiTotals.totalRecords} records)</span>
             </div>
           </div>
 
           <div className="pt-2 md:pt-0 md:pl-4 space-y-0.5">
             <span className="text-[10.5px] uppercase font-bold text-muted-foreground tracking-wider flex items-center gap-1.5">
-              <Layers className="w-3 h-3 text-amber-600" />
+              <Layers className="w-3 h-3 text-amber-600" aria-hidden="true" />
               Archived Parcels
             </span>
-            <div className="text-lg font-black text-foreground">
-              {kpiTotals.totalParcels.toLocaleString()} <span className="text-xs text-subtle-text font-normal">pcs</span>
+            <div className="text-lg font-black text-foreground font-mono tabular-nums">
+              {kpiTotals.totalParcels.toLocaleString()} <span className="text-xs text-subtle-text font-sans font-normal">pcs</span>
             </div>
           </div>
 
           <div className="pt-2 md:pt-0 md:pl-4 space-y-0.5">
             <span className="text-[10.5px] uppercase font-bold text-muted-foreground tracking-wider flex items-center gap-1.5">
-              <TrendingUp className="w-3 h-3 text-amber-600" />
+              <TrendingUp className="w-3 h-3 text-amber-600" aria-hidden="true" />
               Gross Payroll Accrued
             </span>
-            <div className="text-lg font-black text-foreground">
+            <div className="text-lg font-black text-foreground font-mono tabular-nums">
               {phpFmt(kpiTotals.totalGross)}
             </div>
           </div>
 
           <div className="pt-2 md:pt-0 md:pl-4 space-y-0.5">
             <span className="text-[10.5px] uppercase font-bold text-muted-foreground tracking-wider flex items-center gap-1.5">
-              <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+              <CheckCircle2 className="w-3 h-3 text-emerald-600" aria-hidden="true" />
               Total Net Disbursed
             </span>
-            <div className="text-lg font-black text-emerald-700">
+            <div className="text-lg font-black text-emerald-700 font-mono tabular-nums">
               {phpFmt(kpiTotals.totalNet)}
             </div>
           </div>
@@ -494,52 +298,57 @@ export function PayrollHistory({ role = 'payroll' }: PayrollHistoryProps) {
           {/* View Mode Tabs */}
           <div className="table-scroll-region flex w-full rounded-lg border border-border bg-panel-bg p-0.5 lg:w-auto" role="tablist" aria-label="Payroll history views" tabIndex={0}>
             <button
+              type="button"
               onClick={() => setActiveTab('summaries')}
               className={`h-10 sm:h-8 shrink-0 px-3 rounded-md text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${activeTab === 'summaries' ? 'bg-primary text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
             >
-              <Calendar className="w-3.5 h-3.5" />
+              <Calendar className="w-3.5 h-3.5" aria-hidden="true" />
               Cutoff Summaries ({cutoffGroups.length})
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('records')}
               className={`h-10 sm:h-8 shrink-0 px-3 rounded-md text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${activeTab === 'records' ? 'bg-primary text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
             >
-              <FileText className="w-3.5 h-3.5" />
+              <FileText className="w-3.5 h-3.5" aria-hidden="true" />
               Detailed Rider Records ({filteredRecords.length})
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('compare')}
               className={`h-10 sm:h-8 shrink-0 px-3 rounded-md text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${activeTab === 'compare' ? 'bg-primary text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
             >
-              <BarChart2 className="w-3.5 h-3.5" />
+              <BarChart2 className="w-3.5 h-3.5" aria-hidden="true" />
               Compare Cutoffs
             </button>
           </div>
 
           {/* Search Input */}
           <div className="relative w-full lg:w-72">
-            <Search className="w-4 h-4 absolute left-3 top-2.5 text-muted-foreground" />
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" aria-hidden="true" />
             <input
               type="text"
               placeholder="Search rider name, ID, cutoff, status..."
+              aria-label="Search payroll history"
               value={search}
               onChange={e => setSearch(e.target.value)}
-              className="w-full h-9 pl-9 pr-3 rounded-lg bg-panel-bg border border-border text-xs text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15"
+              className="ui-control h-9 pl-9 pr-3 text-xs"
             />
           </div>
         </div>
 
         {/* Filter Dropdowns */}
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border text-xs font-semibold text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-border text-xs font-semibold text-muted-foreground">
           <span className="flex items-center gap-1">
-            <SlidersHorizontal className="w-3.5 h-3.5 text-primary" />
+            <SlidersHorizontal className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
             Filters:
           </span>
 
           <select
+            aria-label="Filter by cutoff period"
             value={cutoffFilter}
             onChange={e => setCutoffFilter(e.target.value)}
-            className="h-8 px-2.5 rounded-md bg-panel-bg border border-border text-xs font-semibold text-foreground outline-none focus:border-primary cursor-pointer"
+            className="ui-control h-9 w-auto min-w-[11rem] text-xs font-semibold"
           >
             <option value="all">All Cutoff Periods ({distinctCutoffs.length})</option>
             {distinctCutoffs.map(c => (
@@ -550,9 +359,10 @@ export function PayrollHistory({ role = 'payroll' }: PayrollHistoryProps) {
           </select>
 
           <select
+            aria-label="Filter by status"
             value={statusFilter}
             onChange={e => setStatusFilter(e.target.value)}
-            className="h-8 px-2.5 rounded-md bg-panel-bg border border-border text-xs font-semibold text-foreground outline-none focus:border-primary cursor-pointer"
+            className="ui-control h-9 w-auto min-w-[8.5rem] text-xs font-semibold"
           >
             <option value="all">All Statuses</option>
             <option value="draft">Draft</option>
@@ -563,9 +373,10 @@ export function PayrollHistory({ role = 'payroll' }: PayrollHistoryProps) {
           </select>
 
           <select
+            aria-label="Filter by zone"
             value={zoneFilter}
             onChange={e => setZoneFilter(e.target.value)}
-            className="h-8 px-2.5 rounded-md bg-panel-bg border border-border text-xs font-semibold text-foreground outline-none focus:border-primary cursor-pointer"
+            className="ui-control h-9 w-auto min-w-[10rem] text-xs font-semibold"
           >
             <option value="all">All Zones ({zones.length})</option>
             {zones.map(z => (
@@ -577,6 +388,7 @@ export function PayrollHistory({ role = 'payroll' }: PayrollHistoryProps) {
 
           {(search || statusFilter !== 'all' || cutoffFilter !== 'all' || zoneFilter !== 'all') && (
             <button
+              type="button"
               onClick={() => {
                 setSearch('');
                 setStatusFilter('all');
@@ -668,26 +480,29 @@ export function PayrollHistory({ role = 'payroll' }: PayrollHistoryProps) {
 
                   {/* Cutoff Stats Grid */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs pt-1">
-                    <div className="p-2.5 rounded-lg bg-panel-bg border border-border">
+                    <div className="p-2.5 rounded-lg bg-panel-bg border border-border/70">
                       <span className="text-[10.5px] uppercase font-bold text-muted-foreground block">Parcels Delivered</span>
-                      <span className="font-extrabold text-foreground">{group.totalParcels.toLocaleString()} pcs</span>
+                      <span className="mt-0.5 block font-mono font-extrabold text-foreground tabular-nums">{group.totalParcels.toLocaleString()} pcs</span>
                     </div>
 
-                    <div className="p-2.5 rounded-lg bg-panel-bg border border-border">
+                    <div className="p-2.5 rounded-lg bg-panel-bg border border-border/70">
                       <span className="text-[10.5px] uppercase font-bold text-muted-foreground block">Gross Accrued</span>
-                      <span className="font-extrabold text-foreground">{phpFmt(group.totalGross)}</span>
+                      <span className="mt-0.5 block font-mono font-extrabold text-foreground tabular-nums">{phpFmt(group.totalGross)}</span>
                     </div>
 
                     <div className="p-2.5 rounded-lg bg-emerald-50/50 border border-emerald-200">
                       <span className="text-[10.5px] uppercase font-bold text-emerald-800 block">Net Payroll</span>
-                      <span className="font-extrabold text-emerald-950">{phpFmt(group.totalNet)}</span>
+                      <span className="mt-0.5 block font-mono font-extrabold text-emerald-950 tabular-nums">{phpFmt(group.totalNet)}</span>
                     </div>
 
-                    <div className="p-2.5 rounded-lg bg-panel-bg border border-border">
+                    <div className="p-2.5 rounded-lg bg-panel-bg border border-border/70">
                       <span className="text-[10.5px] uppercase font-bold text-muted-foreground block">Status Mix</span>
-                      <div className="flex items-center gap-1.5 mt-0.5 text-[11px] font-semibold">
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] font-semibold">
                         {Object.entries(group.statusCount).map(([st, cnt]) => (
-                          <span key={st} className="uppercase px-1.5 py-0.2 rounded bg-white border border-border text-[10px]">
+                          <span
+                            key={st}
+                            className={`uppercase px-1.5 py-0.5 rounded border text-[10px] font-mono tabular-nums ${STATUS_PILL_CLASSES[st] ?? STATUS_PILL_CLASSES.draft}`}
+                          >
                             {st}: {cnt}
                           </span>
                         ))}
@@ -816,7 +631,7 @@ export function PayrollHistory({ role = 'payroll' }: PayrollHistoryProps) {
               <select
                 value={compareCutoffA}
                 onChange={e => setCompareCutoffA(e.target.value)}
-                className="w-full h-9 px-3 rounded-lg bg-panel-bg border border-border text-xs font-semibold text-foreground outline-none focus:border-primary cursor-pointer"
+                className="ui-control h-9 text-xs font-semibold"
               >
                 {distinctCutoffs.map(c => (
                   <option key={c.key} value={c.key}>
@@ -833,7 +648,7 @@ export function PayrollHistory({ role = 'payroll' }: PayrollHistoryProps) {
               <select
                 value={compareCutoffB}
                 onChange={e => setCompareCutoffB(e.target.value)}
-                className="w-full h-9 px-3 rounded-lg bg-panel-bg border border-border text-xs font-semibold text-foreground outline-none focus:border-primary cursor-pointer"
+                className="ui-control h-9 text-xs font-semibold"
               >
                 {distinctCutoffs.map(c => (
                   <option key={c.key} value={c.key}>

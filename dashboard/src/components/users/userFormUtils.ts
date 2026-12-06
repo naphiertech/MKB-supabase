@@ -1,4 +1,5 @@
 import { isSameEmail, isStaffRole, validateStaffEmail } from '../../lib/users/staffProfilePolicy';
+import type { PageKey } from '../../components/common/sidebar/sidebarNavigation';
 import type { Zone } from '../../services/types';
 
 export type EditableRole = 'admin' | 'hr' | 'rider' | 'payroll';
@@ -18,6 +19,7 @@ export interface FormState {
   zoneId: string; // '' means Unassigned
   hubAccessScope: 'global' | 'assigned';
   hubIds: string[];
+  allowedModules: PageKey[];
   shift: Shift;
   faceImage: string | null;
   faceDescriptor: number[] | null;

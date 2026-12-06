@@ -19,27 +19,48 @@ export function PayrollAdjustmentsSkeleton() {
       <section className="ui-card overflow-hidden">
         {/* Tab Headers */}
         <div className="flex overflow-x-auto border-b border-border px-4 pt-3 gap-6">
-          <SkeletonBlock className="h-6 w-32 rounded-t" />
-          <SkeletonBlock className="h-6 w-20 rounded-t" />
-          <SkeletonBlock className="h-6 w-20 rounded-t" />
+          <SkeletonBlock className="h-6 w-28 rounded-t" />
+          <SkeletonBlock className="h-6 w-16 rounded-t" />
+          <SkeletonBlock className="h-6 w-16 rounded-t" />
+          <SkeletonBlock className="h-6 w-28 rounded-t" />
         </div>
 
-        {/* Workspace Filter Bar */}
-        <div className="grid gap-3 border-b border-border bg-panel-bg/40 p-4 sm:grid-cols-2">
-          <SkeletonBlock className="h-9 w-full rounded-lg" />
-          <SkeletonBlock className="h-9 w-full rounded-lg" />
-        </div>
+        <div className="min-w-0 space-y-4 p-4 sm:p-5">
+          {/* Workspace Header */}
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1.5">
+              <SkeletonBlock className="h-4 w-36 rounded" />
+              <SkeletonBlock className="h-3 w-72 max-w-full rounded" />
+            </div>
+            <SkeletonBlock className="h-9 w-24 rounded-lg" />
+          </div>
 
-        {/* Adjustment Table */}
-        <SkeletonTable
-          rows={4}
-          columns={7}
-          columnWeights={[1.5, 1.2, 1, 1.4, 1, 1.8, 0.9]}
-          minWidthClassName="data-table-wide"
-          showToolbar={false}
-          showFooter={false}
-          mobileCards={false}
-        />
+          {/* Framed Filter Panel */}
+          <div className="rounded-xl border border-border bg-panel-bg/60 p-3.5 space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              {Array.from({ length: 4 }).map((_, idx) => (
+                <div key={idx} className="space-y-1">
+                  <SkeletonBlock className="h-3 w-20" />
+                  <SkeletonBlock className="h-9 w-full rounded-lg" />
+                </div>
+              ))}
+            </div>
+            <div className="pt-1 border-t border-border/70">
+              <SkeletonBlock className="h-3 w-16" />
+            </div>
+          </div>
+
+          {/* Rider Summary Table (6 columns matching Open Obligations) */}
+          <SkeletonTable
+            rows={4}
+            columns={6}
+            columnWeights={[2, 1.2, 1.2, 1.2, 1.2, 0.8]}
+            minWidthClassName=""
+            showToolbar={false}
+            showFooter={false}
+            mobileCards={false}
+          />
+        </div>
       </section>
     </SkeletonPage>
   );

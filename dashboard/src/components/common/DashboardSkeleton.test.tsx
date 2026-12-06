@@ -55,7 +55,7 @@ describe('DashboardSkeleton route compositions', () => {
     expect(container.querySelectorAll('section')).toHaveLength(2);
 
     act(() => root.render(<DashboardSkeleton page="rider_assignments" role="admin" />));
-    expect(container.querySelectorAll('[data-skeleton-table] thead th')).toHaveLength(9);
+    expect(container.querySelectorAll('[data-skeleton-table] thead th')).toHaveLength(5);
     expect(container.querySelector('[data-skeleton-table] .lg\\:hidden')).not.toBeNull();
   });
 

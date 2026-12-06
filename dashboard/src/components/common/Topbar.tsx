@@ -9,6 +9,7 @@ import { getSearchIndexData } from '../../services/users/userService';
 import { useNetworkStatus } from '../../hooks/useNetworkStatus';
 import { HubSelector } from './HubSelector';
 import { useHub } from '../../context/HubContext';
+import { resolveEffectiveAllowedModules } from '../../lib/users/modulePermissions';
 const TITLES: Record<
   PageKey,
   {
@@ -109,12 +110,6 @@ const TITLES: Record<
     subtitle: 'Manage hubs and zone assignments'
   }
 };
-const ALLOWED_PAGES_BY_ROLE: Record<TopbarRole, PageKey[]> = {
-  admin: ['dashboard', 'monitoring', 'geofence', 'hubs', 'attendance', 'attendance_policy', 'users', 'rider_assignments', 'rider_scheduling', 'leave_absence', 'reviews', 'payroll', 'payroll_adjustments', 'parcel_rates', 'reports', 'settings', 'audit_logs', 'fms_import', 'daily_parcels', 'parcel_history', 'notifications'],
-  hr: ['dashboard', 'monitoring', 'attendance', 'attendance_policy', 'users', 'rider_assignments', 'rider_scheduling', 'leave_absence', 'reviews', 'payroll', 'payroll_adjustments', 'parcel_rates', 'reports', 'settings', 'audit_logs', 'fms_import', 'daily_parcels', 'parcel_history', 'notifications'],
-  payroll: ['dashboard', 'computation', 'payroll_adjustments', 'reports', 'settings', 'attendance_policy', 'parcel_rates', 'notifications']
-};
-
 type TopbarRole = 'admin' | 'hr' | 'payroll';
 interface DbSearchUser {
   id: string;
@@ -132,6 +127,8 @@ interface TopbarProps {
   onMarkAllAsRead: () => void;
   onMenuClick?: () => void;
   role?: TopbarRole;
+  allowedModules?: PageKey[] | null;
+  isMainAdmin?: boolean;
   onNavigate?: (page: PageKey) => void;
 }
 const ROLE_BADGE: Record<
@@ -174,6 +171,8 @@ export function Topbar({
   onMarkAllAsRead,
   onMenuClick,
   role = 'admin',
+  allowedModules,
+  isMainAdmin,
   onNavigate
 }: TopbarProps) {
   const { workspaceKey } = useHub();
@@ -193,10 +192,14 @@ export function Topbar({
     setSearchQuery('');
   }, [workspaceKey]);
 
+  const allowedPages = useMemo(
+    () => resolveEffectiveAllowedModules({ role, isMainAdmin, allowedModules }),
+    [role, isMainAdmin, allowedModules],
+  );
+
   const SCREENS = useMemo(() => {
-    const allowed = ALLOWED_PAGES_BY_ROLE[role] || [];
     return Object.keys(TITLES)
-      .filter((key) => allowed.includes(key as PageKey))
+      .filter((key) => allowedPages.has(key as PageKey))
       .map((key) => {
         const pKey = key as PageKey;
         return {
@@ -205,7 +208,7 @@ export function Topbar({
           subtitle: TITLES[pKey].subtitle
         };
       });
-  }, [role]);
+  }, [allowedPages]);
 
   const loadSearchData = useCallback(async () => {
     if (hasLoadedData) return;
@@ -260,22 +263,20 @@ export function Topbar({
   }, [searchQuery, SCREENS]);
 
   const filteredRiders = useMemo(() => {
-    const allowed = ALLOWED_PAGES_BY_ROLE[role] || [];
-    if (!allowed.includes('users')) return [];
+    if (!allowedPages.has('users')) return [];
 
     if (!searchQuery) return [];
     const q = searchQuery.toLowerCase();
     return riders.filter(r => r.name.toLowerCase().includes(q) || r.mkbId?.toLowerCase().includes(q));
-  }, [searchQuery, riders, role]);
+  }, [searchQuery, riders, allowedPages]);
 
   const filteredZones = useMemo(() => {
-    const allowed = ALLOWED_PAGES_BY_ROLE[role] || [];
-    if (!allowed.includes('geofence')) return [];
+    if (!allowedPages.has('geofence')) return [];
 
     if (!searchQuery) return [];
     const q = searchQuery.toLowerCase();
     return zones.filter(z => z.name.toLowerCase().includes(q));
-  }, [searchQuery, zones, role]);
+  }, [searchQuery, zones, allowedPages]);
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(id);

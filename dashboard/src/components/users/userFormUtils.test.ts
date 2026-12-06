@@ -7,7 +7,7 @@ const { validate } = formUtils;
 
 const validRider: FormState = {
   firstName: 'Juan', middleName: '', lastName: 'Rider', email: 'juan@example.com', contact: '09123456789', tempPassword: 'password1', role: 'rider', status: 'active',
-  mkbRiderId: 'MKB-1000', hubId: 'hub-1', zoneId: 'zone-1', hubAccessScope: 'assigned', hubIds: [], shift: '', faceImage: 'data:image/jpeg;base64,ok', faceDescriptor: new Array(128).fill(0.1),
+  mkbRiderId: 'MKB-1000', hubId: 'hub-1', zoneId: 'zone-1', hubAccessScope: 'assigned', hubIds: [], allowedModules: [], shift: '', faceImage: 'data:image/jpeg;base64,ok', faceDescriptor: new Array(128).fill(0.1),
   province: 'Zamboanga del Sur', city: 'Zamboanga City', barangay: 'Tetuan', zipCode: '7000', streetAddress: 'Main Street',
   emergencyContactName: 'Maria Rider', emergencyContactPhone: '09987654321', employmentType: 'full-time', dateOfHire: '2026-01-01',
   vehicleType: 'motorcycle', vehiclePlateNumber: 'ABC 1234', notes: '',

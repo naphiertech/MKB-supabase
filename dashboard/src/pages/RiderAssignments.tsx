@@ -234,30 +234,54 @@ export function RiderAssignments() {
         </div>
 
         <div className="table-scroll-region no-scrollbar hidden overflow-x-auto lg:block" role="region" aria-label="Rider assignment records" tabIndex={0}>
-          <table className="data-table-extra-wide min-w-[86rem] text-sm">
+          <table className="w-full border-collapse text-left text-sm">
             <thead className="bg-panel-bg text-[11px] uppercase tracking-wide text-muted-foreground"><tr>
-              <th className="min-w-48 px-4 py-3 font-semibold">Rider</th>
-              <th className="min-w-40 whitespace-nowrap px-4 py-3 font-semibold">Home Hub</th>
-              <th className="min-w-44 whitespace-nowrap px-4 py-3 font-semibold">Operational Hub</th>
-              <th className="min-w-56 px-4 py-3 font-semibold">Current Zone</th>
-              <th className="min-w-44 whitespace-nowrap px-4 py-3 font-semibold">Assignment Type</th>
-              <th className="min-w-32 whitespace-nowrap px-4 py-3 font-semibold">Start Date</th>
-              <th className="min-w-32 whitespace-nowrap px-4 py-3 font-semibold">End Date</th>
-              <th className="min-w-28 whitespace-nowrap px-4 py-3 font-semibold">Status</th>
-              <th className="sticky right-0 z-20 w-16 min-w-16 border-l border-border bg-panel-bg px-2 py-3 text-center font-semibold shadow-[-10px_0_14px_-14px_rgba(15,23,42,0.5)]">Actions</th>
+              <th className="min-w-44 px-4 py-3 font-semibold">Rider</th>
+              <th className="px-4 py-3 font-semibold">Hub &amp; Zone</th>
+              <th className="px-4 py-3 font-semibold">Assignment</th>
+              <th className="whitespace-nowrap px-4 py-3 font-semibold">Status</th>
+              <th className="w-20 px-4 py-3 text-right font-semibold">Actions</th>
             </tr></thead>
             <tbody className="divide-y divide-border">
-              {desktopRows.map((rider) => <tr key={rider.riderId} className="group align-top hover:bg-panel-bg/50">
-                <td className="min-w-48 px-4 py-3"><p className="font-medium text-foreground">{rider.riderName}</p><p className="text-xs text-muted-foreground">{rider.riderCode}</p></td>
-                <td className="min-w-40 whitespace-nowrap px-4 py-3">{rider.homeHubName ?? 'Restricted / Unassigned'}</td>
-                <td className="min-w-44 whitespace-nowrap px-4 py-3">{rider.operationalHubName ?? 'Restricted / Unassigned'}</td>
-                <td className="min-w-56 px-4 py-3">{rider.operationalZoneName ?? 'Restricted / Unassigned'}</td>
-                <td className="min-w-44 whitespace-nowrap px-4 py-3">{assignmentLabel(rider.assignmentType)}</td>
-                <td className="px-4 py-3 whitespace-nowrap">{formatDate(rider.startDate)}</td>
-                <td className="px-4 py-3 whitespace-nowrap">{formatDate(rider.endDate)}</td>
-                <td className="min-w-28 whitespace-nowrap px-4 py-3"><StatusBadge tone={statusTone(rider.status)} size="md" className="capitalize">{rider.status.replace('_', ' ')}</StatusBadge></td>
-                <td className="sticky right-0 z-10 w-16 min-w-16 border-l border-border bg-white px-2 py-2.5 text-center shadow-[-10px_0_14px_-14px_rgba(15,23,42,0.5)] transition-colors group-hover:bg-panel-bg"><ActionMenu rider={rider} openDrawer={openDrawer} desktop /></td>
-              </tr>)}
+              {desktopRows.map((rider) => {
+                const showHomeHub = rider.assignmentType === 'temporary_deployment'
+                  && Boolean(rider.homeHubName)
+                  && rider.homeHubName !== rider.operationalHubName;
+                const hasWindow = Boolean(rider.startDate || rider.endDate);
+                return (
+                  <tr key={rider.riderId} className="group align-top hover:bg-panel-bg/50 transition-colors">
+                    <td className="min-w-44 px-4 py-3">
+                      <p className="font-medium text-foreground">{rider.riderName}</p>
+                      <p className="font-mono text-xs text-muted-foreground">{rider.riderCode}</p>
+                    </td>
+                    <td className="px-4 py-3">
+                      <p className="font-medium text-foreground">{rider.operationalHubName ?? 'Restricted / Unassigned'}</p>
+                      <p className="text-xs text-muted-foreground">{rider.operationalZoneName ?? 'Restricted / Unassigned'}</p>
+                      {showHomeHub && (
+                        <span className="mt-1 inline-flex items-center rounded border border-border bg-panel-bg px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                          Home: {rider.homeHubName}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <p className="font-medium text-foreground">{assignmentLabel(rider.assignmentType)}</p>
+                      {hasWindow && (
+                        <p className="mt-0.5 font-mono text-xs text-muted-foreground tabular-nums">
+                          {formatDate(rider.startDate)} – {formatDate(rider.endDate)}
+                        </p>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <StatusBadge tone={statusTone(rider.status)} size="md" className="capitalize">
+                        {rider.status.replace('_', ' ')}
+                      </StatusBadge>
+                    </td>
+                    <td className="w-20 px-4 py-2.5 text-right">
+                      <ActionMenu rider={rider} openDrawer={openDrawer} desktop />
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

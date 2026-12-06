@@ -27,6 +27,8 @@ import { getActivityLogs, type ActivityLog } from '../lib/apiService';
 import { PayrollStatus } from '../types/payroll';
 import { supabase } from '../lib/supabaseClient';
 import { calculatePayrollRecordTotals } from '../lib/payroll/payrollAdjustments';
+import { useAuth } from '../hooks/useAuth';
+import { isPageAllowed } from '../lib/users/modulePermissions';
 import {
   getPayrollWeek,
   previousPayrollWeek,
@@ -67,6 +69,19 @@ interface PayrollDashboardProps {
 
 export function PayrollDashboard({ role = 'payroll', onNavigate }: PayrollDashboardProps) {
   const currentUserRole = role;
+  const { session } = useAuth();
+  const canViewComputation = isPageAllowed({
+    role,
+    page: 'computation',
+    isMainAdmin: session?.isMainAdmin,
+    allowedModules: session?.allowedModules,
+  });
+  const canViewReports = isPageAllowed({
+    role,
+    page: 'reports',
+    isMainAdmin: session?.isMainAdmin,
+    allowedModules: session?.allowedModules,
+  });
   const [selectedWeek, setSelectedWeek] = useState<PayrollWeekPeriod>(() => getPayrollWeek());
   const [reloadTrigger, setReloadTrigger] = useState(0);
   const recentWeeks = useMemo(() => getRecentPayrollWeeks(12), []);
@@ -350,6 +365,7 @@ export function PayrollDashboard({ role = 'payroll', onNavigate }: PayrollDashbo
           <div className="flex min-w-0 w-full flex-wrap items-center gap-2 xl:w-auto xl:shrink-0 xl:justify-end">
             {role === 'payroll' ? (
               <>
+                {canViewComputation && (
                 <button
                   onClick={() => onNavigate?.('computation')}
                   className="h-10 sm:h-8 px-3 rounded-lg bg-primary text-white hover:bg-primary-hover transition text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
@@ -358,6 +374,7 @@ export function PayrollDashboard({ role = 'payroll', onNavigate }: PayrollDashbo
                   Continue Computation
                   <ArrowRight className="w-3 h-3" />
                 </button>
+                )}
                 <button
                   onClick={handleInitializeFleet}
                   disabled={isInitializing}
@@ -366,6 +383,7 @@ export function PayrollDashboard({ role = 'payroll', onNavigate }: PayrollDashbo
                   {isInitializing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5 text-primary" />}
                   Initialize Fleet
                 </button>
+                {canViewReports && (
                 <button
                   onClick={() => onNavigate?.('reports')}
                   className="h-10 sm:h-8 px-3 rounded-lg bg-panel-bg border border-border text-foreground hover:bg-accent transition text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
@@ -373,6 +391,7 @@ export function PayrollDashboard({ role = 'payroll', onNavigate }: PayrollDashbo
                   <FileText className="w-3.5 h-3.5 text-muted-foreground" />
                   Reports
                 </button>
+                )}
               </>
             ) : (
               <>
@@ -384,6 +403,7 @@ export function PayrollDashboard({ role = 'payroll', onNavigate }: PayrollDashbo
                   Review Approvals ({totals.pending})
                   <ArrowRight className="w-3 h-3" />
                 </button>
+                {canViewReports && (
                 <button
                   onClick={() => onNavigate?.('reports')}
                   className="h-10 sm:h-8 px-3 rounded-lg bg-panel-bg border border-border text-foreground hover:bg-accent transition text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
@@ -391,6 +411,7 @@ export function PayrollDashboard({ role = 'payroll', onNavigate }: PayrollDashbo
                   <FileText className="w-3.5 h-3.5 text-muted-foreground" />
                   Reports
                 </button>
+                )}
               </>
             )}
           </div>

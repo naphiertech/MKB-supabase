@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, ArrowLeft, ChevronLeft, ChevronRight,
-  History, Loader2, Pencil, Search, Users, X,
+  History, Loader2, Pencil, RefreshCw, Search, Users, X,
 } from 'lucide-react';
 import { pushToast } from '../../hooks/useToast';
 import type { Hub } from '../../services/hubs/hubService';
@@ -27,6 +27,7 @@ const activityDate = (value: string) => new Intl.DateTimeFormat('en-PH', {
 }).format(new Date(value));
 
 function Pagination({ page, total, onPage }: { page: number; total: number; onPage: (page: number) => void }) {
+  if (total === 0 && page <= 1) return null;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const first = total === 0 ? 0 : ((page - 1) * PAGE_SIZE) + 1;
   const last = Math.min(page * PAGE_SIZE, total);
@@ -273,36 +274,131 @@ export function PayrollAdjustmentRiderWorkspace({
   };
 
   const grouped = useMemo(() => groupEvents(events), [events]);
+  const defaultStatus: PayrollAdjustmentStatusFilter = mode === 'history' ? 'history' : 'actionable';
+  const hasFilters = searchInput.trim() !== '' || hubId !== selectedHubId || type !== 'all' || status !== defaultStatus;
+  const resetAllFilters = () => {
+    setSearchInput('');
+    setSearch('');
+    setHubId(selectedHubId);
+    setType('all');
+    setStatus(defaultStatus);
+    setPage(1);
+    setSelectedRider(null);
+    setDrawerMode('summary');
+    setSelectedObligation(null);
+  };
 
   return <>
-    <div className="grid gap-3 border-b border-border bg-panel-bg/40 p-4 sm:grid-cols-2 xl:grid-cols-4">
-      <label className="relative block"><span className="sr-only">Search Rider</span><Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted-foreground" /><input value={searchInput} onChange={(event) => { setSearchInput(event.target.value); setPage(1); }} placeholder="Search Rider or MKB ID" className="ar-input pl-9" /></label>
-      <label><span className="sr-only">Hub</span><select value={hubId ?? 'all'} onChange={(event) => resetForFilter(() => setHubId(event.target.value === 'all' ? null : event.target.value))} className="ar-input"><option value="all">All accessible Hubs</option>{hubs.map((hub) => <option key={hub.id} value={hub.id}>{hub.name}</option>)}</select></label>
-      <label><span className="sr-only">Adjustment type</span><select value={type} onChange={(event) => resetForFilter(() => setType(event.target.value))} className="ar-input"><option value="all">All types</option><option value="general_deductions">General Deductions</option><option value="late_onhold">Late Onhold / FM</option><option value="late_remittance">Late Remittance</option><option value="absent_without_notice">Absent w/o prior notice</option></select></label>
-      <label><span className="sr-only">Status</span><select value={status} onChange={(event) => resetForFilter(() => setStatus(event.target.value as PayrollAdjustmentStatusFilter))} className="ar-input">{mode === 'working' ? <><option value="actionable">All open obligations</option><option value="open">Open</option><option value="partially_recovered">Partially Recovered</option></> : <><option value="history">All history</option><option value="settled">Settled</option><option value="voided">Voided</option></>}</select></label>
-    </div>
+    <div className="min-w-0 space-y-4 p-4 sm:p-5">
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="ui-section-title">{mode === 'history' ? 'Historical obligations' : 'Open obligations'}</h3>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {mode === 'history'
+              ? 'Settled and voided deduction obligations by Rider.'
+              : 'Active Rider deduction balances awaiting payroll allocation.'}
+          </p>
+        </div>
+        <button type="button" disabled={loading} onClick={() => void loadSummaries()} className="ui-button-secondary h-9 px-3 text-xs">
+          <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          Refresh
+        </button>
+      </header>
 
-    {loading ? (
-      <SkeletonTable
-        rows={4}
-        columns={6}
-        columnWeights={[2, 1.2, 1.2, 1.2, 1.2, 0.8]}
-        showToolbar={false}
-        showFooter={false}
-      />
-    ) : error ? <StatePanel icon={AlertTriangle} title="Unable to load Payroll Adjustments" description={error} action={<button type="button" onClick={() => void loadSummaries()} className="ui-button-secondary">Retry</button>} />
-      : rows.length === 0 ? <StatePanel icon={mode === 'history' ? History : Users} title={mode === 'history' ? 'No historical obligations' : 'No open obligations'} description="No Rider records match the current server-side filters." />
-      : <div className="table-scroll-region" role="region" aria-label={mode === 'history' ? 'Historical Rider adjustment summaries' : 'Open Rider adjustment summaries'} tabIndex={0}>
-        <table className="data-table-wide w-full min-w-[760px] text-left text-xs"><thead><tr>{['Rider', mode === 'history' ? 'History Events' : 'Open Events', 'Adjustment Types', 'Total Remaining', 'Latest Activity', ''].map((heading) => <th key={heading} className="px-4 py-3">{heading}</th>)}</tr></thead><tbody>{rows.map((row) => <tr key={row.rider_id}>
-          <td className="px-4 py-3"><button type="button" onClick={() => openRider(row)} className="min-h-11 text-left"><span className="block font-semibold text-foreground">{row.rider_name}</span><span className="text-[10px] text-muted-foreground">{row.rider_code} · {row.hub_name}</span></button></td>
-          <td className="px-4 py-3 font-semibold">{row.event_count} {mode === 'history' ? 'history' : 'open'} event{row.event_count === 1 ? '' : 's'}</td>
-          <td className="px-4 py-3">{row.adjustment_type_count} type{row.adjustment_type_count === 1 ? '' : 's'}</td>
-          <td className="px-4 py-3 font-mono font-bold">{php(row.total_remaining)}</td>
-          <td className="px-4 py-3">{activityDate(row.latest_activity)}</td>
-          <td className="px-4 py-3 text-right"><button type="button" onClick={() => openRider(row)} className="ui-button-secondary h-9 px-3 text-[11px]">View Rider</button></td>
-        </tr>)}</tbody></table>
-      </div>}
-    <Pagination page={page} total={total} onPage={setPage} />
+      <div className="rounded-xl border border-border bg-panel-bg/60 p-3.5 space-y-3">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <label className="text-xs font-semibold text-foreground">
+            Rider
+            <div className="relative mt-1">
+              <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <input value={searchInput} onChange={(event) => { setSearchInput(event.target.value); setPage(1); }} placeholder="Search Rider or MKB ID" className="ui-control h-9 pl-9 text-xs" />
+            </div>
+          </label>
+          <label className="text-xs font-semibold text-foreground">
+            Hub
+            <select value={hubId ?? 'all'} onChange={(event) => resetForFilter(() => setHubId(event.target.value === 'all' ? null : event.target.value))} className="ui-control mt-1 h-9 text-xs">
+              <option value="all">All accessible Hubs</option>
+              {hubs.map((hub) => <option key={hub.id} value={hub.id}>{hub.name}</option>)}
+            </select>
+          </label>
+          <label className="text-xs font-semibold text-foreground">
+            Adjustment type
+            <select value={type} onChange={(event) => resetForFilter(() => setType(event.target.value))} className="ui-control mt-1 h-9 text-xs">
+              <option value="all">All types</option>
+              <option value="general_deductions">General Deductions</option>
+              <option value="late_onhold">Late Onhold / FM</option>
+              <option value="late_remittance">Late Remittance</option>
+              <option value="absent_without_notice">Absent w/o prior notice</option>
+            </select>
+          </label>
+          <label className="text-xs font-semibold text-foreground">
+            Status
+            <select value={status} onChange={(event) => resetForFilter(() => setStatus(event.target.value as PayrollAdjustmentStatusFilter))} className="ui-control mt-1 h-9 text-xs">
+              {mode === 'working'
+                ? <><option value="actionable">All open obligations</option><option value="open">Open</option><option value="partially_recovered">Partially Recovered</option></>
+                : <><option value="history">All history</option><option value="settled">Settled</option><option value="voided">Voided</option></>}
+            </select>
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-border/70">
+          <span className="text-[11px] font-mono text-muted-foreground">{total} {total === 1 ? 'rider' : 'riders'}</span>
+          {hasFilters && (
+            <button type="button" onClick={resetAllFilters} className="text-xs font-semibold text-primary hover:underline cursor-pointer">
+              Reset filters
+            </button>
+          )}
+        </div>
+      </div>
+
+      {loading ? (
+        <SkeletonTable
+          rows={4}
+          columns={6}
+          columnWeights={[2, 1.2, 1.2, 1.2, 1.2, 0.8]}
+          minWidthClassName=""
+          showToolbar={false}
+          showFooter={false}
+        />
+      ) : error ? (
+        <StatePanel compact icon={AlertTriangle} title="Unable to load Payroll Adjustments" description={error} action={<button type="button" onClick={() => void loadSummaries()} className="ui-button-secondary h-9 px-3 text-xs">Retry</button>} />
+      ) : rows.length === 0 ? (
+        <StatePanel
+          compact
+          icon={mode === 'history' ? History : Users}
+          title={mode === 'history' ? 'No historical obligations' : 'No open obligations'}
+          description={
+            hasFilters
+              ? 'No Rider obligations match the active filters.'
+              : mode === 'history'
+                ? 'Settled and voided obligations will appear here once processed.'
+                : 'Riders with active deduction balances will appear here.'
+          }
+          action={hasFilters ? <button type="button" onClick={resetAllFilters} className="ui-button-secondary h-9 px-3 text-xs">Reset filters</button> : undefined}
+        />
+      ) : (
+        <div className="table-scroll-region overflow-hidden rounded-xl border border-border bg-white" role="region" aria-label={mode === 'history' ? 'Historical Rider adjustment summaries' : 'Open Rider adjustment summaries'} tabIndex={0}>
+          <table className="w-full border-collapse text-left text-xs">
+            <thead className="bg-panel-bg text-[10.5px] uppercase tracking-wider text-muted-foreground border-b border-border">
+              <tr>{['Rider', mode === 'history' ? 'History Events' : 'Open Events', 'Adjustment Types', 'Total Remaining', 'Latest Activity', ''].map((heading) => <th key={heading} className="px-4 py-3 font-semibold">{heading}</th>)}</tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {rows.map((row) => (
+                <tr key={row.rider_id} className="hover:bg-panel-bg/60 transition-colors">
+                  <td className="px-4 py-3"><button type="button" onClick={() => openRider(row)} className="min-h-11 text-left cursor-pointer"><span className="block font-semibold text-foreground">{row.rider_name}</span><span className="font-mono text-[10px] text-muted-foreground">{row.rider_code} · {row.hub_name}</span></button></td>
+                  <td className="px-4 py-3 font-semibold">{row.event_count} {mode === 'history' ? 'history' : 'open'} event{row.event_count === 1 ? '' : 's'}</td>
+                  <td className="px-4 py-3">{row.adjustment_type_count} type{row.adjustment_type_count === 1 ? '' : 's'}</td>
+                  <td className="px-4 py-3 font-mono font-bold tabular-nums">{php(row.total_remaining)}</td>
+                  <td className="px-4 py-3 text-muted-foreground">{activityDate(row.latest_activity)}</td>
+                  <td className="px-4 py-3 text-right"><button type="button" onClick={() => openRider(row)} className="ui-button-secondary h-9 px-3 text-[11px]">View Rider</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <Pagination page={page} total={total} onPage={setPage} />
+        </div>
+      )}
+    </div>
 
     <RightDrawer open={Boolean(selectedRider)} onClose={closeRider} dismissible={!saving} ariaLabel="Rider payroll adjustments" widthClassName="max-w-4xl">
       {selectedRider && drawerMode === 'summary' && <>

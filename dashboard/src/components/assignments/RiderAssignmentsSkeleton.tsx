@@ -19,10 +19,10 @@ export function RiderAssignmentsSkeleton() {
 
         <SkeletonTable
           rows={7}
-          columns={9}
-          columnWeights={[1.45, 1.15, 1.2, 1.55, 1.2, 0.9, 0.9, 0.8, 0.35]}
+          columns={5}
+          columnWeights={[1.35, 2.0, 1.35, 0.8, 0.45]}
           className="rounded-none border-0 shadow-none"
-          minWidthClassName="min-w-[86rem]"
+          minWidthClassName=""
           showToolbar={false}
           showFooter
           mobileCards
