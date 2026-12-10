@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { sileo } from 'sileo';
 import { pushToast, dismissToast, useToasts, appToast } from './useToast';
@@ -210,6 +212,38 @@ describe('useToast / Sileo adapter', () => {
       });
       expect(result).toBe('ok');
       expect(sileo.promise).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('toast viewport stacking order', () => {
+    function readZIndices(relativePath: string): number[] {
+      const content = readFileSync(resolve(process.cwd(), relativePath), 'utf8');
+      return Array.from(content.matchAll(/z-\[(\d+)\]/g), (match) => Number(match[1]));
+    }
+
+    it('renders [data-sileo-viewport] above all drawers and modals while staying below security blocker', () => {
+      const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+      const toastViewportMatch = css.match(/\[data-sileo-viewport\][\s\S]*?z-index:\s*(\d+)\s*!important;/);
+      expect(toastViewportMatch).not.toBeNull();
+      const toastZIndex = Number(toastViewportMatch?.[1]);
+
+      const rightDrawerMaxZ = Math.max(...readZIndices('src/components/common/RightDrawer.tsx'));
+      const modalMaxZ = Math.max(...readZIndices('src/components/common/Modal.tsx'));
+      const riderDrawerMaxZ = Math.max(...readZIndices('src/components/rider/RiderMobileDrawer.tsx'));
+      const payrollModalMaxZ = Math.max(
+        ...readZIndices('src/components/payroll/BulkParcelUploadModal.tsx'),
+        ...readZIndices('src/components/payroll/RiderPayrollList.tsx'),
+        ...readZIndices('src/pages/PayrollComputation.tsx'),
+      );
+      const parcelHistoryMaxZ = Math.max(...readZIndices('src/pages/ParcelHistory.tsx'));
+      const blockerMinZ = Math.min(...readZIndices('src/components/security/DeveloperOptionsBlocker.tsx'));
+
+      expect(toastZIndex).toBeGreaterThan(rightDrawerMaxZ);
+      expect(toastZIndex).toBeGreaterThan(modalMaxZ);
+      expect(toastZIndex).toBeGreaterThan(riderDrawerMaxZ);
+      expect(toastZIndex).toBeGreaterThan(payrollModalMaxZ);
+      expect(toastZIndex).toBeGreaterThan(parcelHistoryMaxZ);
+      expect(toastZIndex).toBeLessThan(blockerMinZ);
     });
   });
 });

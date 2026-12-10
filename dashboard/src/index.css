@@ -69,7 +69,7 @@
   max-width: 420px !important;
   margin-left: auto !important;
   margin-right: auto !important;
-  z-index: 1050 !important;
+  z-index: 10050 !important;
   pointer-events: none;
 }
 

@@ -1063,7 +1063,7 @@ export function ParcelHistory() {
       {/* Correction Requests Review Modal */}
       {showCorrectionsModal && canReviewCorrections &&
         createPortal(
-          <div className="fixed inset-0 z-[100000] flex items-center justify-center p-4">
+          <div className="fixed inset-0 z-[1300] flex items-center justify-center p-4">
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -1075,7 +1075,7 @@ export function ParcelHistory() {
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="viewport-dialog relative z-[100001] flex w-full max-w-2xl flex-col space-y-4 rounded-xl border border-border bg-white p-4 shadow-2xl sm:rounded-2xl sm:p-6 font-sans"
+              className="viewport-dialog relative z-[1310] flex w-full max-w-2xl flex-col space-y-4 rounded-xl border border-border bg-white p-4 shadow-2xl sm:rounded-2xl sm:p-6 font-sans"
             >
               <div className="flex items-center justify-between pb-3 border-b border-border">
                 <div className="flex items-center gap-2.5">

@@ -259,14 +259,13 @@ export function PayrollDetailsModal({
           setRiderAvatar(avatarVal || record.riders?.avatar_url || null);
         }
 
-        const shouldLoadLiveTelemetry = isEditableStatus(record.status);
         const usesTraceablePlan = Number(record.adjustment_source_version ?? 1) === 2 && isEditableStatus(record.status);
         const [fetchedMetrics, deliveryData, definitionRows, balanceRows, earningRows, allocationRows] = await Promise.all([
-          shouldLoadLiveTelemetry ? getRiderPayrollMetrics(
+          getRiderPayrollMetrics(
             record.rider_id,
             record.cutoff_start,
             record.cutoff_end,
-          ) : Promise.resolve<PayrollMetrics>({ presentDays: 0, lateDays: 0, absentDays: 0, violationsCount: 0, attendanceLogs: [], violations: [] }),
+          ),
           getPayrollDeliveryData(record),
           listPayrollAdjustmentDefinitions(),
           usesTraceablePlan ? listPayrollDeductionBalances() : Promise.resolve([]),
