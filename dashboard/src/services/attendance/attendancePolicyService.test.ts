@@ -1,12 +1,18 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
+  DEFAULT_TIME_IN_CLOSE,
+  evaluateClockWindow,
+  formatClockWindowRange,
   formatTime12Hour,
   getEffectiveAttendancePolicy,
   isAttendanceLate,
   isTimePastThreshold,
   normalizeTimeString,
+  resolveAttendanceClockWindows,
   resolveLateThreshold,
+  updateCurrentAttendanceClockWindows,
   validateAttendancePolicyInput,
+  validateClockWindowsInput,
   createFutureAttendancePolicy,
   deactivateFutureAttendancePolicy,
   type AttendancePolicyConfiguration,
@@ -239,6 +245,10 @@ describe('attendancePolicyService', () => {
 
         await createFutureAttendancePolicy({
           lateThreshold: '08:45',
+          timeInOpen: '06:00',
+          timeInClose: '18:00',
+          timeOutOpen: '17:00',
+          timeOutClose: '21:00',
           effectiveFrom: '2026-11-01',
           reason: 'Q4 Peak Season Shift Expansion',
         });
@@ -248,12 +258,36 @@ describe('attendancePolicyService', () => {
           p_late_threshold: '08:45:00',
           p_effective_from: '2026-11-01',
           p_change_reason: 'Q4 Peak Season Shift Expansion',
+          p_time_in_open: '06:00:00',
+          p_time_in_close: '18:00:00',
+          p_time_out_open: '17:00:00',
+          p_time_out_close: '21:00:00',
         });
         expect(supabase.from).not.toHaveBeenCalled();
         expect(supabase.auth.getUser).not.toHaveBeenCalled();
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it('updates current attendance clock windows through one atomic RPC', async () => {
+      vi.mocked(supabase.rpc).mockResolvedValue({ data: 'policy-3', error: null } as never);
+
+      await updateCurrentAttendanceClockWindows({
+        timeInOpen: '06:30',
+        timeInClose: '17:30',
+        timeOutOpen: '17:00',
+        timeOutClose: '',
+        reason: 'Adjust evening time-out window',
+      });
+
+      expect(supabase.rpc).toHaveBeenCalledWith('update_current_attendance_clock_windows', {
+        p_time_in_open: '06:30:00',
+        p_time_in_close: '17:30:00',
+        p_time_out_open: '17:00:00',
+        p_time_out_close: null,
+        p_change_reason: 'Adjust evening time-out window',
+      });
     });
 
     it('cancels a future policy through one atomic RPC', async () => {
@@ -282,6 +316,109 @@ describe('attendancePolicyService', () => {
       await expect(
         deactivateFutureAttendancePolicy('policy-1', 'Attempt to cancel historical policy')
       ).rejects.toThrow('Policies that have already taken effect cannot be canceled.');
+    });
+  });
+
+  describe('Attendance clock windows', () => {
+    it('resolves defaults when policy rows omit clock windows', () => {
+      const resolved = resolveAttendanceClockWindows([], '2026-12-10');
+      expect(resolved).toEqual({
+        timeInOpen: null,
+        timeInClose: DEFAULT_TIME_IN_CLOSE,
+        timeOutOpen: null,
+        timeOutClose: null,
+      });
+    });
+
+    it('resolves and formats configured clock windows for a business date', () => {
+      const policies: AttendancePolicyConfiguration[] = [
+        {
+          ...samplePolicies[2],
+          time_in_open: '06:00:00',
+          time_in_close: '18:00:00',
+          time_out_open: '17:00:00',
+          time_out_close: null,
+        },
+      ];
+      const resolved = resolveAttendanceClockWindows(policies, '2026-12-10');
+      expect(resolved).toEqual({
+        timeInOpen: '06:00:00',
+        timeInClose: '18:00:00',
+        timeOutOpen: '17:00:00',
+        timeOutClose: null,
+      });
+      expect(formatClockWindowRange(resolved.timeInOpen, resolved.timeInClose)).toBe('6:00 AM – 6:00 PM');
+      expect(formatClockWindowRange(resolved.timeOutOpen, resolved.timeOutClose)).toBe('From 5:00 PM');
+      expect(formatClockWindowRange(null, null)).toBe('Anytime');
+    });
+
+    it('validates open/close ordering for Time In and Time Out windows', () => {
+      expect(validateClockWindowsInput({
+        timeInOpen: '18:00',
+        timeInClose: '17:00',
+      })).toBe('Time In open time must be earlier than Time In cutoff time.');
+
+      expect(validateClockWindowsInput({
+        timeInClose: '17:00',
+        timeOutOpen: '19:00',
+        timeOutClose: '18:00',
+      })).toBe('Time Out open time must be earlier than Time Out close time.');
+
+      expect(validateClockWindowsInput({
+        timeInOpen: '06:00',
+        timeInClose: '17:00',
+        timeOutOpen: '17:00',
+        timeOutClose: '21:00',
+      })).toBeNull();
+    });
+
+    it('evaluates Time In and Time Out lock status in Asia/Manila time', () => {
+      const windows = {
+        timeInOpen: '06:00:00',
+        timeInClose: '17:30:00',
+        timeOutOpen: '17:00:00',
+        timeOutClose: '21:00:00',
+      };
+
+      // 05:59 Manila = 21:59Z prev day
+      expect(evaluateClockWindow('time-in', windows, new Date('2026-12-09T21:59:00Z'))).toMatchObject({
+        allowed: false,
+        status: 'before_open',
+        message: 'Time In opens at 6:00 AM.',
+      });
+
+      // 06:00 Manila = 22:00Z prev day
+      expect(evaluateClockWindow('time-in', windows, new Date('2026-12-09T22:00:00Z'))).toMatchObject({
+        allowed: true,
+        status: 'open',
+      });
+
+      // 17:30 Manila = 09:30Z same day
+      expect(evaluateClockWindow('time-in', windows, new Date('2026-12-10T09:30:00Z'))).toMatchObject({
+        allowed: false,
+        status: 'after_close',
+        message: 'Time In closed at 5:30 PM.',
+      });
+
+      // 16:59 Manila = 08:59Z same day
+      expect(evaluateClockWindow('time-out', windows, new Date('2026-12-10T08:59:00Z'))).toMatchObject({
+        allowed: false,
+        status: 'before_open',
+        message: 'Time Out opens at 5:00 PM.',
+      });
+
+      // 17:00 Manila = 09:00Z same day
+      expect(evaluateClockWindow('time-out', windows, new Date('2026-12-10T09:00:00Z'))).toMatchObject({
+        allowed: true,
+        status: 'open',
+      });
+
+      // 21:00 Manila = 13:00Z same day
+      expect(evaluateClockWindow('time-out', windows, new Date('2026-12-10T13:00:00Z'))).toMatchObject({
+        allowed: false,
+        status: 'after_close',
+        message: 'Time Out closed at 9:00 PM.',
+      });
     });
   });
 });

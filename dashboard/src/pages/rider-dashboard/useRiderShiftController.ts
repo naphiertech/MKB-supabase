@@ -15,6 +15,12 @@ import {
   isAttendanceFinalized,
   type HubAttendanceGeofence,
 } from '../../services/attendance/attendanceService';
+import {
+  evaluateClockWindow,
+  listAttendancePolicyConfigurations,
+  resolveAttendanceClockWindows,
+  type AttendancePolicyConfiguration,
+} from '../../services/attendance/attendancePolicyService';
 import { executeShiftTransition } from '../../services/attendance/shiftSessionService';
 import { logRiderLocation } from '../../services/monitoring/monitoringService';
 import { haversine, type Zone } from '../../services/types';
@@ -169,6 +175,38 @@ export function useRiderShiftController({
   const [cooldownSecondsRemaining, setCooldownSecondsRemaining] = useState(0);
   const outsideAttemptsRef = useRef(0);
   const cooldownActiveRef = useRef(false);
+  const [policyConfigurations, setPolicyConfigurations] = useState<AttendancePolicyConfiguration[]>([]);
+  const [clockNow, setClockNow] = useState(() => new Date());
+
+  useEffect(() => {
+    if (restricted) {
+      setPolicyConfigurations([]);
+      return;
+    }
+    let active = true;
+    listAttendancePolicyConfigurations()
+      .then((rows) => {
+        if (active) setPolicyConfigurations(rows);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [restricted]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockNow(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const clockWindows = useMemo(
+    () => resolveAttendanceClockWindows(policyConfigurations),
+    [policyConfigurations],
+  );
+  const clockWindowsRef = useRef(clockWindows);
+  useEffect(() => {
+    clockWindowsRef.current = clockWindows;
+  }, [clockWindows]);
 
   useEffect(() => {
     if (cooldownSecondsRemaining <= 0) {
@@ -383,6 +421,15 @@ export function useRiderShiftController({
       });
       return;
     }
+    const windowCheck = evaluateClockWindow(next, clockWindowsRef.current);
+    if (!windowCheck.allowed) {
+      pushToast({
+        title: `${next === 'time-in' ? 'Time In' : 'Time Out'} unavailable`,
+        description: windowCheck.message || 'Outside the allowed attendance clock window.',
+        tone: 'error',
+      });
+      return;
+    }
     const currentPosition = hasVerifiedPositionRef.current ? positionRef.current : null;
     if (!canStartRiderAttendance(next, currentPosition) || !currentPosition) {
       pushToast({
@@ -553,6 +600,7 @@ export function useRiderShiftController({
       position: currentVerifiedPosition,
       inZone: inZoneRef.current,
       capturedAt: result.capturedAt,
+      timeInClose: clockWindowsRef.current.timeInClose,
       reload,
     }).then(({ stamp }) => {
       finishUserPerceivedTimingRef.current?.();
@@ -610,8 +658,16 @@ export function useRiderShiftController({
     return () => window.clearTimeout(t);
   }, [phase, result, reload, retryLocation, restricted, setScanOpen, userId]);
 
-  const isClosed = isAttendanceFinalized() && !timeIn;
+  const isClosed = isAttendanceFinalized(undefined, clockWindows.timeInClose) && !timeIn;
   const action: AttendanceAction = deriveAttendanceAction(isClosed, timeIn, timeOut);
+  const clockWindowStatus = useMemo(
+    () => (
+      action === 'time-in' || action === 'time-out'
+        ? evaluateClockWindow(action, clockWindows, clockNow)
+        : { allowed: true, status: 'open' as const, openTime: null, closeTime: null, message: null }
+    ),
+    [action, clockWindows, clockNow],
+  );
   const onlineStatus = timeIn && !timeOut ? 'online' : 'offline';
   const duration = timeIn && !timeOut
     ? diffPretty(timeIn)
@@ -626,6 +682,10 @@ export function useRiderShiftController({
     isOnline,
     onlineStatus: onlineStatus as 'online' | 'offline',
     duration,
+    clockWindow: {
+      windows: clockWindows,
+      status: clockWindowStatus,
+    },
     cooldown: {
       isActive: cooldownSecondsRemaining > 0,
       secondsRemaining: cooldownSecondsRemaining,

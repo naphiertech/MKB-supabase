@@ -76,17 +76,35 @@ interface DbAttendanceViewRow {
   completion_status: string | null;
 }
 
-export function isAttendanceFinalized(targetDate: string = getLocalDateString(), cutoffHour = 17): boolean {
+function parseCutoffSeconds(cutoff: number | string = 17): number {
+  if (typeof cutoff === 'number') {
+    return Number.isFinite(cutoff) ? cutoff * 3600 : 17 * 3600;
+  }
+  const parts = cutoff.trim().split(':').map(Number);
+  if (parts.length >= 2 && !Number.isNaN(parts[0]) && !Number.isNaN(parts[1])) {
+    const secs = parts[2] && !Number.isNaN(parts[2]) ? parts[2] : 0;
+    return parts[0] * 3600 + parts[1] * 60 + secs;
+  }
+  return 17 * 3600;
+}
+
+export function isAttendanceFinalized(targetDate: string = getLocalDateString(), cutoff: number | string = 17): boolean {
   const now = new Date();
   const todayStr = getLocalDateString(now);
-  const hour = Number(new Intl.DateTimeFormat('en-US', {
+  if (targetDate < todayStr) return true;
+  if (targetDate > todayStr) return false;
+
+  const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Manila',
     hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
     hourCycle: 'h23',
-  }).format(now));
-  if (targetDate < todayStr) return true;
-  if (targetDate === todayStr && hour >= cutoffHour) return true;
-  return false;
+  }).formatToParts(now);
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  const nowSeconds =
+    Number(values.hour) * 3600 + Number(values.minute) * 60 + Number(values.second);
+  return nowSeconds >= parseCutoffSeconds(cutoff);
 }
 
 export async function getAttendanceLogs(filters?: {
@@ -381,7 +399,23 @@ export function formatAttendanceErrorMessage(rawError?: string | null): string {
   if (msg.includes('INVALID_COORDINATES') || msg.includes('MISSING_GPS_TIMESTAMP')) {
     return 'Current location is required to record attendance.';
   }
+  if (msg.includes('TIME_IN_TOO_EARLY')) {
+    const parts = msg.split('TIME_IN_TOO_EARLY:');
+    return parts[1]?.trim() || 'Time In is not open yet under the current attendance policy.';
+  }
+  if (msg.includes('TIME_OUT_TOO_EARLY')) {
+    const parts = msg.split('TIME_OUT_TOO_EARLY:');
+    return parts[1]?.trim() || 'Time Out is not open yet under the current attendance policy.';
+  }
+  if (msg.includes('TIME_OUT_CLOSED')) {
+    const parts = msg.split('TIME_OUT_CLOSED:');
+    return parts[1]?.trim() || 'Time Out has closed under the current attendance policy.';
+  }
   if (msg.includes('ATTENDANCE_CLOSED')) {
+    const parts = msg.split('ATTENDANCE_CLOSED:');
+    if (parts[1]?.trim()) {
+      return parts[1].trim();
+    }
     return "Today's attendance has already been finalized.";
   }
   if (msg.includes('DUPLICATE_TIME_IN')) {
@@ -506,11 +540,11 @@ async function enqueueOfflineTimeIn(
 export async function recordTimeIn(
   riderId: string,
   optionsOrZoneId?: TimeInOptions | string,
-  cutoffHour = 17
+  cutoff: number | string = 17
 ): Promise<AttendanceLog | null> {
   const today = getLocalDateString();
 
-  if (isAttendanceFinalized(today, cutoffHour)) {
+  if (isAttendanceFinalized(today, cutoff)) {
     throw new Error("Attendance Closed: Today's attendance has already been finalized.");
   }
 

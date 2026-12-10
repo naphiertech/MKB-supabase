@@ -24,6 +24,7 @@ export interface ExecuteShiftTransitionInput {
   position: ShiftPositionInput;
   inZone: boolean | null;
   capturedAt?: string | number | Date;
+  timeInClose?: string | number;
   reload: () => Promise<void>;
 }
 
@@ -54,6 +55,7 @@ export async function executeShiftTransition(
     position,
     inZone,
     capturedAt,
+    timeInClose,
     reload,
   } = input;
 
@@ -66,12 +68,17 @@ export async function executeShiftTransition(
 
     let newLog;
     try {
-      newLog = await recordTimeIn(riderId, {
+      const timeInOptions = {
         lat: position.lat,
         lng: position.lng,
         accuracy: position.accuracy,
         positionTimestamp: position.ts,
-      });
+      };
+      newLog = await (
+        timeInClose !== undefined
+          ? recordTimeIn(riderId, timeInOptions, timeInClose)
+          : recordTimeIn(riderId, timeInOptions)
+      );
     } finally {
       finishAttendancePersistence();
     }

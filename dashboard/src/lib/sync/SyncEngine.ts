@@ -109,10 +109,22 @@ function assertRiderIdentity(item: QueueItem, payloadRiderId?: string): void {
   }
 }
 
+function parseCutoffSeconds(cutoff: number | string = 17): number {
+  if (typeof cutoff === 'number') {
+    return Number.isFinite(cutoff) ? cutoff * 3600 : 17 * 3600;
+  }
+  const parts = cutoff.trim().split(':').map(Number);
+  if (parts.length >= 2 && !Number.isNaN(parts[0]) && !Number.isNaN(parts[1])) {
+    const secs = parts[2] && !Number.isNaN(parts[2]) ? parts[2] : 0;
+    return parts[0] * 3600 + parts[1] * 60 + secs;
+  }
+  return 17 * 3600;
+}
+
 export function isAttendanceEventTimestampValid(
   targetDate: string,
   eventTimestamp: string,
-  cutoffHour = 17
+  cutoff: number | string = 17
 ): boolean {
   const eventDate = new Date(eventTimestamp);
   if (Number.isNaN(eventDate.getTime())) return false;
@@ -123,12 +135,15 @@ export function isAttendanceEventTimestampValid(
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
     hourCycle: 'h23'
   }).formatToParts(eventDate);
   const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
   const businessDate = `${values.year}-${values.month}-${values.day}`;
-  const businessHour = Number(values.hour);
-  return businessDate === targetDate && businessHour < cutoffHour;
+  const eventSeconds =
+    Number(values.hour) * 3600 + Number(values.minute) * 60 + Number(values.second);
+  return businessDate === targetDate && eventSeconds < parseCutoffSeconds(cutoff);
 }
 
 export function buildLocationRecord(item: QueueItem) {

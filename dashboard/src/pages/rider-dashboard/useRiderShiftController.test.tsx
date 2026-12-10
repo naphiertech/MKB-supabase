@@ -194,7 +194,7 @@ describe('useRiderShiftController characterization', () => {
       lng: 122.079,
       accuracy: 8,
       positionTimestamp: 1_000_000,
-    });
+    }, '17:00:00');
     expect(mocks.updateRiderStatus).toHaveBeenCalledWith('rider-1', 'active', 6.9214, 122.079);
     expect(mocks.logRiderLocation).toHaveBeenCalledWith('rider-1', 6.9214, 122.079, 'active');
   });

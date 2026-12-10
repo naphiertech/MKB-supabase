@@ -7,6 +7,7 @@ import {
   FileText,
   History,
   Loader2,
+  Pencil,
   Plus,
   Power,
   RefreshCw,
@@ -19,18 +20,24 @@ import { Modal } from '../common/Modal';
 import { RightDrawer } from '../common/RightDrawer';
 import { AttendancePolicySkeleton } from './AttendancePolicySkeleton';
 import {
+  DEFAULT_TIME_IN_CLOSE,
   createFutureAttendancePolicy,
   deactivateFutureAttendancePolicy,
   addDays,
+  formatClockWindowRange,
   formatTime12Hour,
   getEffectiveAttendancePolicy,
   listAttendancePolicyAudit,
   listAttendancePolicyConfigurations,
   localDateString,
+  updateCurrentAttendanceClockWindows,
   validateAttendancePolicyInput,
+  validateClockWindowsInput,
+  type AttendanceClockWindowsInput,
   type AttendancePolicyAuditWithPerson,
   type AttendancePolicyConfiguration,
   type AttendancePolicyInput,
+  type UpdateCurrentClockWindowsInput,
 } from '../../services/attendance/attendancePolicyService';
 
 interface AttendancePolicySettingsProps {
@@ -39,9 +46,25 @@ interface AttendancePolicySettingsProps {
 
 const DEFAULT_INPUT: AttendancePolicyInput = {
   lateThreshold: '08:30',
+  timeInOpen: '',
+  timeInClose: DEFAULT_TIME_IN_CLOSE.slice(0, 5),
+  timeOutOpen: '17:00',
+  timeOutClose: '',
   effectiveFrom: '',
   reason: '',
 };
+
+const DEFAULT_WINDOWS_INPUT: UpdateCurrentClockWindowsInput = {
+  timeInOpen: '',
+  timeInClose: DEFAULT_TIME_IN_CLOSE.slice(0, 5),
+  timeOutOpen: '17:00',
+  timeOutClose: '',
+  reason: '',
+};
+
+function toTimeInputValue(value?: string | null, fallback = ''): string {
+  return value ? value.slice(0, 5) : fallback;
+}
 
 function formatDate(value: string | null): string {
   if (!value) return 'No end date';
@@ -57,7 +80,67 @@ function auditSummary(values: AttendancePolicyAuditWithPerson['new_values'] | nu
   const record = values as Record<string, unknown>;
   const threshold = typeof record.late_threshold === 'string' ? formatTime12Hour(record.late_threshold) : '—';
   const from = typeof record.effective_from === 'string' ? formatDate(record.effective_from) : '—';
-  return `Late after ${threshold} (From ${from})`;
+  const inRange = formatClockWindowRange(
+    typeof record.time_in_open === 'string' ? record.time_in_open : null,
+    typeof record.time_in_close === 'string' ? record.time_in_close : DEFAULT_TIME_IN_CLOSE,
+  );
+  const outRange = formatClockWindowRange(
+    typeof record.time_out_open === 'string' ? record.time_out_open : null,
+    typeof record.time_out_close === 'string' ? record.time_out_close : null,
+  );
+  return `Late after ${threshold} · In: ${inRange} · Out: ${outRange} (From ${from})`;
+}
+
+interface ClockWindowFieldsProps {
+  idPrefix: string;
+  value: AttendanceClockWindowsInput;
+  onChange: (next: AttendanceClockWindowsInput) => void;
+}
+
+function ClockWindowFields({ idPrefix, value, onChange }: ClockWindowFieldsProps) {
+  const renderTimeField = (
+    field: keyof AttendanceClockWindowsInput,
+    label: string,
+    hint: string,
+    required = false,
+  ) => {
+    const fieldValue = value[field] ?? '';
+    return (
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor={`${idPrefix}-${field}`} className="block text-[11px] font-semibold text-foreground">
+            {label} {required && <span className="text-primary">*</span>}
+          </label>
+          {!required && fieldValue && (
+            <button
+              type="button"
+              onClick={() => onChange({ ...value, [field]: '' })}
+              className="text-[10px] font-semibold text-primary hover:underline cursor-pointer"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+        <input
+          id={`${idPrefix}-${field}`}
+          type="time"
+          value={fieldValue}
+          onChange={(e) => onChange({ ...value, [field]: e.target.value })}
+          className="ar-input w-full rounded-lg border border-border bg-white px-3 py-2 text-xs text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+        />
+        <p className="text-[10px] text-muted-foreground">{hint}</p>
+      </div>
+    );
+  };
+
+  return (
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      {renderTimeField('timeInOpen', 'Time In Opens (Optional)', 'Blank allows Time In anytime before cutoff.')}
+      {renderTimeField('timeInClose', 'Time In Cutoff', 'Closes Time In and triggers daily auto-absent finalizer.', true)}
+      {renderTimeField('timeOutOpen', 'Time Out Opens (Optional)', 'Earliest allowed Time Out (e.g. 5:00 PM). Blank allows anytime.')}
+      {renderTimeField('timeOutClose', 'Time Out Cutoff (Optional)', 'Latest allowed Time Out. Blank leaves evening Time Out open.')}
+    </div>
+  );
 }
 
 export function AttendancePolicySettings({ role }: AttendancePolicySettingsProps) {
@@ -67,8 +150,10 @@ export function AttendancePolicySettings({ role }: AttendancePolicySettingsProps
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
+  const [editWindowsOpen, setEditWindowsOpen] = useState(false);
   const [deactivating, setDeactivating] = useState<AttendancePolicyConfiguration | null>(null);
   const [input, setInput] = useState<AttendancePolicyInput>(DEFAULT_INPUT);
+  const [windowsInput, setWindowsInput] = useState<UpdateCurrentClockWindowsInput>(DEFAULT_WINDOWS_INPUT);
   const [deactivateReason, setDeactivateReason] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -132,11 +217,55 @@ export function AttendancePolicySettings({ role }: AttendancePolicySettingsProps
   const openScheduleModal = () => {
     setInput({
       lateThreshold: current ? current.late_threshold.slice(0, 5) : '08:30',
+      timeInOpen: toTimeInputValue(current?.time_in_open),
+      timeInClose: toTimeInputValue(current?.time_in_close, DEFAULT_TIME_IN_CLOSE.slice(0, 5)),
+      timeOutOpen: toTimeInputValue(current?.time_out_open, '17:00'),
+      timeOutClose: toTimeInputValue(current?.time_out_close),
       effectiveFrom: minEffectiveDate,
       reason: '',
     });
     setError('');
     setScheduleModalOpen(true);
+  };
+
+  const openEditWindowsModal = () => {
+    setWindowsInput({
+      timeInOpen: toTimeInputValue(current?.time_in_open),
+      timeInClose: toTimeInputValue(current?.time_in_close, DEFAULT_TIME_IN_CLOSE.slice(0, 5)),
+      timeOutOpen: toTimeInputValue(current?.time_out_open),
+      timeOutClose: toTimeInputValue(current?.time_out_close),
+      reason: '',
+    });
+    setError('');
+    setEditWindowsOpen(true);
+  };
+
+  const handleSaveWindows = async () => {
+    const windowError = validateClockWindowsInput(windowsInput);
+    if (windowError) {
+      setError(windowError);
+      return;
+    }
+    if (!windowsInput.reason.trim()) {
+      setError('A reason is required to update clock windows.');
+      return;
+    }
+    setSaving(true);
+    setError('');
+    try {
+      await updateCurrentAttendanceClockWindows(windowsInput);
+      pushToast({
+        title: 'Clock windows updated',
+        description: `Time In: ${formatClockWindowRange(windowsInput.timeInOpen, windowsInput.timeInClose)} · Time Out: ${formatClockWindowRange(windowsInput.timeOutOpen, windowsInput.timeOutClose)}.`,
+        tone: 'success',
+      });
+      setEditWindowsOpen(false);
+      await load();
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Unable to update clock windows.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleSave = async () => {
@@ -224,7 +353,7 @@ export function AttendancePolicySettings({ role }: AttendancePolicySettingsProps
             <h3 className="text-sm font-bold text-foreground">Attendance Punctuality Policy</h3>
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
-            Configure the daily check-in lateness threshold for workforce attendance and Daily Time Records (DTR).
+            Configure daily Time In / Time Out clock windows and check-in lateness rules for workforce attendance and DTR.
           </p>
         </div>
         <div className="grid w-full grid-cols-1 gap-2 min-[480px]:grid-cols-2 sm:flex sm:w-auto sm:items-center shrink-0">
@@ -261,28 +390,54 @@ export function AttendancePolicySettings({ role }: AttendancePolicySettingsProps
 
       {/* Current Active Policy Card */}
       <div className="ui-card space-y-4 p-4 md:p-5">
-        <div className="flex items-center justify-between border-b border-border/80 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 pb-3">
           <div className="flex items-center gap-2">
             <CalendarClock className="h-4 w-4 text-primary" />
             <h3 className="text-sm font-bold text-foreground">Current Policy</h3>
           </div>
-          {current ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              In Effect
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[10px] font-bold text-amber-700">
-              No Active Rule
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            {canManage && current && (
+              <button
+                type="button"
+                onClick={openEditWindowsModal}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-white px-3 text-xs font-bold text-foreground hover:bg-panel-bg shadow-xs transition-colors cursor-pointer"
+              >
+                <Pencil className="h-3.5 w-3.5 text-primary" />
+                Edit Clock Windows
+              </button>
+            )}
+            {current ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                In Effect
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[10px] font-bold text-amber-700">
+                No Active Rule
+              </span>
+            )}
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <div className="rounded-xl border border-border bg-panel-bg/50 p-3.5">
             <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Late after</div>
             <div className="mt-1 text-sm font-bold text-foreground">
               {current ? formatTime12Hour(current.late_threshold) : '—'}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-border bg-panel-bg/50 p-3.5">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Time In Window</div>
+            <div className="mt-1 text-sm font-bold text-foreground">
+              {current ? formatClockWindowRange(current.time_in_open, current.time_in_close ?? DEFAULT_TIME_IN_CLOSE) : '—'}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-border bg-panel-bg/50 p-3.5">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Time Out Window</div>
+            <div className="mt-1 text-sm font-bold text-foreground">
+              {current ? formatClockWindowRange(current.time_out_open, current.time_out_close) : '—'}
             </div>
           </div>
 
@@ -353,7 +508,7 @@ export function AttendancePolicySettings({ role }: AttendancePolicySettingsProps
                 className="rounded-xl border border-border bg-panel-bg/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
                 <div className="space-y-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-bold text-foreground">
                       Late after {formatTime12Hour(policy.late_threshold)}
                     </span>
@@ -361,6 +516,9 @@ export function AttendancePolicySettings({ role }: AttendancePolicySettingsProps
                       Scheduled
                     </span>
                   </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    Time In: <strong className="text-foreground">{formatClockWindowRange(policy.time_in_open, policy.time_in_close ?? DEFAULT_TIME_IN_CLOSE)}</strong> · Time Out: <strong className="text-foreground">{formatClockWindowRange(policy.time_out_open, policy.time_out_close)}</strong>
+                  </p>
                   <p className="text-[11px] text-muted-foreground flex items-center gap-1.5">
                     <Calendar className="h-3.5 w-3.5 text-primary" />
                     Effective on {formatDate(policy.effective_from)}
@@ -410,7 +568,7 @@ export function AttendancePolicySettings({ role }: AttendancePolicySettingsProps
             <table className="data-table-wide w-full text-left text-xs">
               <thead className="bg-panel-bg text-[10px] uppercase tracking-wider text-muted-foreground">
                 <tr>
-                  {['Effective period', 'Late threshold', 'Status', 'Reason / Notes'].map((heading) => (
+                  {['Effective period', 'Late threshold', 'Clock windows', 'Status', 'Reason / Notes'].map((heading) => (
                     <th key={heading} className="px-4 py-3 font-bold">{heading}</th>
                   ))}
                 </tr>
@@ -425,6 +583,10 @@ export function AttendancePolicySettings({ role }: AttendancePolicySettingsProps
                       </td>
                       <td className="px-4 py-3 font-bold text-foreground">
                         Late after {formatTime12Hour(p.late_threshold)}
+                      </td>
+                      <td className="px-4 py-3 text-muted-foreground">
+                        <div>In: <span className="font-semibold text-foreground">{formatClockWindowRange(p.time_in_open, p.time_in_close ?? DEFAULT_TIME_IN_CLOSE)}</span></div>
+                        <div>Out: <span className="font-semibold text-foreground">{formatClockWindowRange(p.time_out_open, p.time_out_close)}</span></div>
                       </td>
                       <td className="px-4 py-3">
                         {p.active ? (
@@ -455,11 +617,67 @@ export function AttendancePolicySettings({ role }: AttendancePolicySettingsProps
         </section>
       )}
 
-      {/* Schedule Policy Change Modal */}
-      <Modal open={scheduleModalOpen} onClose={() => setScheduleModalOpen(false)} title="Schedule Attendance Policy Change">
+      {/* Edit Current Clock Windows Modal */}
+      <Modal open={editWindowsOpen} onClose={() => setEditWindowsOpen(false)} title="Edit Current Clock Windows" size="lg">
         <div className="space-y-4">
           <p className="text-xs text-muted-foreground">
-            Schedule a new attendance lateness threshold to take effect on a specified future date. Prior attendance logs will maintain their historical classifications.
+            Adjust allowed Time In and Time Out hours immediately for active riders. Late threshold remains locked on the active policy to protect historical punctuality records.
+          </p>
+
+          {error && (
+            <div role="alert" className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-700 shadow-xs">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <ClockWindowFields
+            idPrefix="edit-windows"
+            value={windowsInput}
+            onChange={(next) => setWindowsInput((prev) => ({ ...prev, ...next }))}
+          />
+
+          <div className="space-y-1">
+            <label htmlFor="editWindowsReason" className="block text-[11px] font-semibold text-foreground">
+              Reason for Clock Window Change <span className="text-primary">*</span>
+            </label>
+            <textarea
+              id="editWindowsReason"
+              rows={3}
+              placeholder="e.g., Adjusted Time Out window to 5:00 PM per operations schedule..."
+              value={windowsInput.reason}
+              onChange={(e) => setWindowsInput({ ...windowsInput, reason: e.target.value })}
+              className="ar-textarea w-full rounded-lg border border-border bg-white px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary leading-relaxed"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-border">
+            <button
+              type="button"
+              onClick={() => setEditWindowsOpen(false)}
+              disabled={saving}
+              className="px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-border bg-white hover:bg-panel-bg text-foreground transition-colors cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveWindows}
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold rounded-lg bg-primary text-white hover:bg-primary-hover transition-colors shadow-xs disabled:opacity-50 cursor-pointer"
+            >
+              {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Pencil className="w-3.5 h-3.5" />}
+              Save Clock Windows
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Schedule Policy Change Modal */}
+      <Modal open={scheduleModalOpen} onClose={() => setScheduleModalOpen(false)} title="Schedule Attendance Policy Change" size="lg">
+        <div className="space-y-4">
+          <p className="text-xs text-muted-foreground">
+            Schedule a new attendance lateness threshold and clock windows to take effect on a specified future date. Prior attendance logs will maintain their historical classifications.
           </p>
 
           {error && (
@@ -499,6 +717,12 @@ export function AttendancePolicySettings({ role }: AttendancePolicySettingsProps
               <p className="text-[10px] text-muted-foreground">Must be a future date (tomorrow or later).</p>
             </div>
           </div>
+
+          <ClockWindowFields
+            idPrefix="schedule-policy"
+            value={input}
+            onChange={(next) => setInput((prev) => ({ ...prev, ...next }))}
+          />
 
           <div className="space-y-1">
             <label htmlFor="modalPolicyReason" className="block text-[11px] font-semibold text-foreground">

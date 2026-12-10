@@ -37,6 +37,7 @@ import {
 import { useRiderDashboardData } from './rider-dashboard/useRiderDashboardData';
 import { useRiderShiftController } from './rider-dashboard/useRiderShiftController';
 import { getAttendanceContextLabel, type AttendanceContextCode } from '../services/attendance/attendanceContextService';
+import { formatClockWindowRange } from '../services/attendance/attendancePolicyService';
 
 interface RiderDashboardProps {
   userId: string;
@@ -186,6 +187,7 @@ export function RiderDashboard({ userId, riderId, restricted, onOpenParcels }: R
     duration,
     hubAttendance,
     cooldown,
+    clockWindow,
     location: {
       position,
       positionToUse,
@@ -253,6 +255,10 @@ export function RiderDashboard({ userId, riderId, restricted, onOpenParcels }: R
     && distanceToUse !== null
     && zoneRadius !== null;
 
+  const isClockWindowLocked =
+    (action === 'time-in' || action === 'time-out')
+    && Boolean(clockWindow?.status && !clockWindow.status.allowed);
+
   return (
     <div className="p-4 md:p-6 lg:p-7 max-w-6xl mx-auto space-y-5">
       {/* 1. Identity banner */}
@@ -289,12 +295,43 @@ export function RiderDashboard({ userId, riderId, restricted, onOpenParcels }: R
 
         <AttendanceButton
           action={action}
-          disabled={restricted || Boolean(cooldown?.isActive) || ((action === 'time-in' && !canTimeIn) || (action === 'time-out' && !canTimeOut))}
-          disabledLabel={cooldown?.isActive ? 'ATTENDANCE PAUSED' : undefined}
-          disabledSub={cooldown?.isActive ? `Try again in 00:${String(cooldown.secondsRemaining).padStart(2, '0')}` : undefined}
+          disabled={restricted || Boolean(cooldown?.isActive) || isClockWindowLocked || ((action === 'time-in' && !canTimeIn) || (action === 'time-out' && !canTimeOut))}
+          disabledLabel={
+            cooldown?.isActive
+              ? 'ATTENDANCE PAUSED'
+              : isClockWindowLocked
+                ? action === 'time-out'
+                  ? 'TIME OUT LOCKED'
+                  : 'TIME IN LOCKED'
+                : undefined
+          }
+          disabledSub={
+            cooldown?.isActive
+              ? `Try again in 00:${String(cooldown.secondsRemaining).padStart(2, '0')}`
+              : isClockWindowLocked
+                ? clockWindow?.status.message ?? undefined
+                : undefined
+          }
           onClick={() =>
             openScan(action === 'time-out' ? 'time-out' : 'time-in')
           } />
+
+        {isClockWindowLocked && !cooldown?.isActive && clockWindow?.status.message && (
+          <div className="mx-auto mt-4 max-w-md rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 text-center shadow-xs">
+            <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-amber-900">
+              <Clock className="w-3.5 h-3.5 text-amber-700" />
+              <span>{clockWindow.status.message}</span>
+            </div>
+            <p className="mt-1 text-[11px] text-amber-800">
+              Allowed {action === 'time-out' ? 'Time Out' : 'Time In'} window:{' '}
+              <strong className="font-mono">
+                {action === 'time-out'
+                  ? formatClockWindowRange(clockWindow.windows.timeOutOpen, clockWindow.windows.timeOutClose)
+                  : formatClockWindowRange(clockWindow.windows.timeInOpen, clockWindow.windows.timeInClose)}
+              </strong>
+            </p>
+          </div>
+        )}
 
         {cooldown?.isActive && (
           <div className="mx-auto mt-4 max-w-md rounded-xl border border-amber-300 bg-amber-50/90 p-3.5 text-center shadow-xs">

@@ -3,6 +3,10 @@ import { supabase } from '../../lib/supabaseClient';
 export interface AttendancePolicyConfiguration {
   id: string;
   late_threshold: string; // "08:15:00"
+  time_in_open?: string | null;
+  time_in_close?: string | null;
+  time_out_open?: string | null;
+  time_out_close?: string | null;
   effective_from: string; // "YYYY-MM-DD"
   effective_until: string | null; // "YYYY-MM-DD" or null
   active: boolean;
@@ -28,13 +32,40 @@ export interface AttendancePolicyAuditWithPerson extends AttendancePolicyAudit {
   changedByName: string;
 }
 
-export interface AttendancePolicyInput {
+export interface AttendanceClockWindowsInput {
+  timeInOpen?: string | null;
+  timeInClose?: string | null;
+  timeOutOpen?: string | null;
+  timeOutClose?: string | null;
+}
+
+export interface AttendanceClockWindows {
+  timeInOpen: string | null;
+  timeInClose: string;
+  timeOutOpen: string | null;
+  timeOutClose: string | null;
+}
+
+export interface ClockWindowEvaluation {
+  allowed: boolean;
+  status: 'open' | 'before_open' | 'after_close';
+  openTime: string | null;
+  closeTime: string | null;
+  message: string | null;
+}
+
+export interface UpdateCurrentClockWindowsInput extends AttendanceClockWindowsInput {
+  reason: string;
+}
+
+export interface AttendancePolicyInput extends AttendanceClockWindowsInput {
   lateThreshold: string; // "08:15" or "08:15:00"
   effectiveFrom: string; // "YYYY-MM-DD"
   reason: string;
 }
 
 export const DEFAULT_LATE_THRESHOLD = '08:15:00';
+export const DEFAULT_TIME_IN_CLOSE = '17:00:00';
 export const ATTENDANCE_POLICY_TIME_ZONE = 'Asia/Manila';
 
 export function manilaDateString(date = new Date()): string {
@@ -114,6 +145,67 @@ export function isTimePastThreshold(timeToCheck: string, threshold: string): boo
   return timeSeconds > thresholdSeconds;
 }
 
+function isValidNormalizedTime(timeStr: string): boolean {
+  if (!/^\d{2}:\d{2}:\d{2}$/.test(timeStr)) return false;
+  const [h, m, s] = timeStr.split(':').map(Number);
+  return h >= 0 && h <= 23 && m >= 0 && m <= 59 && s >= 0 && s <= 59;
+}
+
+function timeToSeconds(timeStr: string): number {
+  const [h, m, s = 0] = normalizeTimeString(timeStr).split(':').map(Number);
+  return h * 3600 + m * 60 + s;
+}
+
+export function normalizeOptionalTime(timeStr?: string | null): string | null {
+  if (!timeStr || !timeStr.trim()) return null;
+  return normalizeTimeString(timeStr);
+}
+
+export function manilaClockTimeString(date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: ATTENDANCE_POLICY_TIME_ZONE,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${values.hour}:${values.minute}:${values.second}`;
+}
+
+export function validateClockWindowsInput(windows: AttendanceClockWindowsInput): string | null {
+  const inOpen = normalizeOptionalTime(windows.timeInOpen);
+  if (inOpen && !isValidNormalizedTime(inOpen)) {
+    return 'Please provide a valid Time In open time.';
+  }
+
+  const rawInClose = windows.timeInClose === undefined ? DEFAULT_TIME_IN_CLOSE : windows.timeInClose;
+  const inClose = normalizeOptionalTime(rawInClose);
+  if (!inClose || !isValidNormalizedTime(inClose)) {
+    return 'Please provide a valid Time In cutoff time (e.g. 5:00 PM).';
+  }
+
+  const outOpen = normalizeOptionalTime(windows.timeOutOpen);
+  if (outOpen && !isValidNormalizedTime(outOpen)) {
+    return 'Please provide a valid Time Out open time.';
+  }
+
+  const outClose = normalizeOptionalTime(windows.timeOutClose);
+  if (outClose && !isValidNormalizedTime(outClose)) {
+    return 'Please provide a valid Time Out close time.';
+  }
+
+  if (inOpen && timeToSeconds(inOpen) >= timeToSeconds(inClose)) {
+    return 'Time In open time must be earlier than Time In cutoff time.';
+  }
+
+  if (outOpen && outClose && timeToSeconds(outOpen) >= timeToSeconds(outClose)) {
+    return 'Time Out open time must be earlier than Time Out close time.';
+  }
+
+  return null;
+}
+
 /**
  * Validates user input when creating/scheduling an attendance policy.
  */
@@ -122,13 +214,12 @@ export function validateAttendancePolicyInput(
   today = localDateString()
 ): string | null {
   const normThreshold = normalizeTimeString(input.lateThreshold);
-  const [hStr, mStr] = normThreshold.split(':');
-  const h = Number(hStr);
-  const m = Number(mStr);
-
-  if (isNaN(h) || isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+  if (!isValidNormalizedTime(normThreshold)) {
     return 'Please provide a valid late threshold time (e.g. 08:15 AM).';
   }
+
+  const windowError = validateClockWindowsInput(input);
+  if (windowError) return windowError;
 
   if (!input.effectiveFrom || input.effectiveFrom <= today) {
     return 'Effective date must be a future date.';
@@ -171,6 +262,67 @@ export function resolveLateThreshold(
 ): string {
   const policy = getEffectiveAttendancePolicy(configurations, targetDate);
   return policy?.late_threshold || DEFAULT_LATE_THRESHOLD;
+}
+
+export function resolveAttendanceClockWindows(
+  configurations: AttendancePolicyConfiguration[],
+  targetDate = localDateString()
+): AttendanceClockWindows {
+  const policy = getEffectiveAttendancePolicy(configurations, targetDate);
+  return {
+    timeInOpen: policy?.time_in_open ? normalizeTimeString(policy.time_in_open) : null,
+    timeInClose: policy?.time_in_close ? normalizeTimeString(policy.time_in_close) : DEFAULT_TIME_IN_CLOSE,
+    timeOutOpen: policy?.time_out_open ? normalizeTimeString(policy.time_out_open) : null,
+    timeOutClose: policy?.time_out_close ? normalizeTimeString(policy.time_out_close) : null,
+  };
+}
+
+export function formatClockWindowRange(openTime?: string | null, closeTime?: string | null): string {
+  const normOpen = normalizeOptionalTime(openTime);
+  const normClose = normalizeOptionalTime(closeTime);
+  if (normOpen && normClose) return `${formatTime12Hour(normOpen)} – ${formatTime12Hour(normClose)}`;
+  if (normOpen) return `From ${formatTime12Hour(normOpen)}`;
+  if (normClose) return `Until ${formatTime12Hour(normClose)}`;
+  return 'Anytime';
+}
+
+export function evaluateClockWindow(
+  action: 'time-in' | 'time-out',
+  windows: AttendanceClockWindows,
+  now = new Date()
+): ClockWindowEvaluation {
+  const openTime = action === 'time-in' ? windows.timeInOpen : windows.timeOutOpen;
+  const closeTime = action === 'time-in' ? windows.timeInClose : windows.timeOutClose;
+  const nowSeconds = timeToSeconds(manilaClockTimeString(now));
+  const label = action === 'time-in' ? 'Time In' : 'Time Out';
+
+  if (openTime && nowSeconds < timeToSeconds(openTime)) {
+    return {
+      allowed: false,
+      status: 'before_open',
+      openTime,
+      closeTime,
+      message: `${label} opens at ${formatTime12Hour(openTime)}.`,
+    };
+  }
+
+  if (closeTime && nowSeconds >= timeToSeconds(closeTime)) {
+    return {
+      allowed: false,
+      status: 'after_close',
+      openTime,
+      closeTime,
+      message: `${label} closed at ${formatTime12Hour(closeTime)}.`,
+    };
+  }
+
+  return {
+    allowed: true,
+    status: 'open',
+    openTime,
+    closeTime,
+    message: null,
+  };
 }
 
 /**
@@ -257,6 +409,33 @@ export async function createFutureAttendancePolicy(
   const { error } = await supabase.rpc('schedule_attendance_policy', {
     p_late_threshold: normalizeTimeString(input.lateThreshold),
     p_effective_from: input.effectiveFrom,
+    p_change_reason: input.reason.trim(),
+    p_time_in_open: normalizeOptionalTime(input.timeInOpen),
+    p_time_in_close: normalizeOptionalTime(input.timeInClose) ?? DEFAULT_TIME_IN_CLOSE,
+    p_time_out_open: normalizeOptionalTime(input.timeOutOpen),
+    p_time_out_close: normalizeOptionalTime(input.timeOutClose),
+  });
+
+  if (error) throw new Error(error.message);
+}
+
+/**
+ * Atomically updates Time In / Time Out clock windows on the active attendance policy.
+ */
+export async function updateCurrentAttendanceClockWindows(
+  input: UpdateCurrentClockWindowsInput
+): Promise<void> {
+  const windowError = validateClockWindowsInput(input);
+  if (windowError) throw new Error(windowError);
+  if (!input.reason || !input.reason.trim()) {
+    throw new Error('A reason is required to update clock windows.');
+  }
+
+  const { error } = await supabase.rpc('update_current_attendance_clock_windows', {
+    p_time_in_open: normalizeOptionalTime(input.timeInOpen),
+    p_time_in_close: normalizeOptionalTime(input.timeInClose) ?? DEFAULT_TIME_IN_CLOSE,
+    p_time_out_open: normalizeOptionalTime(input.timeOutOpen),
+    p_time_out_close: normalizeOptionalTime(input.timeOutClose),
     p_change_reason: input.reason.trim(),
   });
 

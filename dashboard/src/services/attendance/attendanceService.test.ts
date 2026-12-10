@@ -26,8 +26,10 @@ vi.mock('../workforce/workforceDirectoryService', () => ({
 import {
   buildTimeOutQueueOperation,
   deriveHrStatus,
+  formatAttendanceErrorMessage,
   getAttendanceLogs,
   getRiderAttendanceInDateRange,
+  isAttendanceFinalized,
   recordTimeIn,
   recordTimeOut,
   getMyHubAttendanceGeofence,
@@ -282,5 +284,29 @@ describe('Attendance completion status', () => {
     } as AttendanceLog;
 
     expect(deriveHrStatus(log)).toBe('Missing Time Out');
+  });
+});
+
+describe('Attendance policy clock windows enforcement', () => {
+  it('supports minute-precision cutoff checks in Asia/Manila', () => {
+    vi.useFakeTimers();
+    // 17:29 Manila = 09:29 UTC
+    vi.setSystemTime(new Date('2026-12-10T09:29:00.000Z'));
+    expect(isAttendanceFinalized('2026-12-10', '17:30:00')).toBe(false);
+
+    // 17:30 Manila = 09:30 UTC
+    vi.setSystemTime(new Date('2026-12-10T09:30:00.000Z'));
+    expect(isAttendanceFinalized('2026-12-10', '17:30:00')).toBe(true);
+  });
+
+  it('formats dynamic Time In / Time Out policy window errors cleanly', () => {
+    expect(formatAttendanceErrorMessage('TIME_IN_TOO_EARLY: Time In opens at 6:00 AM.'))
+      .toBe('Time In opens at 6:00 AM.');
+    expect(formatAttendanceErrorMessage('TIME_OUT_TOO_EARLY: Time Out opens at 5:00 PM.'))
+      .toBe('Time Out opens at 5:00 PM.');
+    expect(formatAttendanceErrorMessage('TIME_OUT_CLOSED: Time Out closed at 9:00 PM.'))
+      .toBe('Time Out closed at 9:00 PM.');
+    expect(formatAttendanceErrorMessage("ATTENDANCE_CLOSED: Today's attendance closed at 6:00 PM."))
+      .toBe("Today's attendance closed at 6:00 PM.");
   });
 });
