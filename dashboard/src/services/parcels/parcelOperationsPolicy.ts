@@ -30,9 +30,17 @@ export function validateParcelCount(value: number, label: string): void {
 }
 
 export function validateParcelWorkDate(date: string, today = getLocalDateString()): void {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Select a valid work date.');
-  const parsed = new Date(`${date}T00:00:00+08:00`);
-  if (Number.isNaN(parsed.getTime()) || getLocalDateString(parsed) !== date || date > today) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!match) throw new Error('Select a valid work date.');
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  const isRealCalendarDate =
+    parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === month - 1 &&
+    parsed.getUTCDate() === day;
+  if (!isRealCalendarDate || date > today) {
     throw new Error('Select a valid work date that is not in the future.');
   }
 }

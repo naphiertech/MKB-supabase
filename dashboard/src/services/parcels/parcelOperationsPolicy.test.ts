@@ -4,6 +4,7 @@ import {
   resolveStandardRateForTimeIn,
   resolveHeavyRateForTimeIn,
   resolveRateTierInfo,
+  validateParcelWorkDate,
   type ParcelRateContext,
 } from './parcelOperationsPolicy';
 
@@ -16,10 +17,12 @@ vi.mock('../../lib/supabaseClient', () => ({
 vi.mock('../attendance/attendanceService', () => ({
   getLocalDateString: (date?: Date) => {
     if (!date) return '2026-10-01';
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Manila',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
   },
 }));
 
@@ -214,5 +217,16 @@ describe('parcel operations rate policy characterization', () => {
     fromMock.mockReturnValue(query);
     await expect(getParcelRateContextForDate('2026-08-05'))
       .rejects.toThrow('No active parcel rate configuration exists for 2026-08-05.');
+  });
+
+  it('validates real calendar dates up to today regardless of host timezone', () => {
+    expect(() => validateParcelWorkDate('2026-08-05', '2026-10-01')).not.toThrow();
+    expect(() => validateParcelWorkDate('2026-10-01', '2026-10-01')).not.toThrow();
+    expect(() => validateParcelWorkDate('2026-02-30', '2026-10-01')).toThrow(
+      'Select a valid work date that is not in the future.',
+    );
+    expect(() => validateParcelWorkDate('2026-10-02', '2026-10-01')).toThrow(
+      'Select a valid work date that is not in the future.',
+    );
   });
 });
