@@ -338,6 +338,3 @@ export function AttendanceAuditHistoryDrawer({
     </RightDrawer>
   );
 }
-
-// Backward compatibility alias
-export const AttendanceAuditHistoryModal = AttendanceAuditHistoryDrawer;

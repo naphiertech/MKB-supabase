@@ -103,7 +103,10 @@ export function buildExportFilename(options: {
 
 export function csvEscape(value: ExportCell): string {
   const text = String(value ?? '');
-  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  const neutralized = /^[=+\-@\t\r]/.test(text) && !/^-\d+(\.\d+)?$/.test(text)
+    ? `'${text}`
+    : text;
+  return /[",\n\r]/.test(neutralized) ? `"${neutralized.replace(/"/g, '""')}"` : neutralized;
 }
 
 export function createCsvContent(

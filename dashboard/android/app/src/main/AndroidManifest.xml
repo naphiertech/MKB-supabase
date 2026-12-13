@@ -68,4 +68,18 @@
     <!-- Notifications for Geofence Breaches & Shift Alerts -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- Package visibility for Android 11+ mock-GPS app detection -->
+    <queries>
+        <package android:name="com.lexa.fakegps" />
+        <package android:name="com.incorporateapps.fakegps.fre" />
+        <package android:name="com.incorporateapps.fakegps" />
+        <package android:name="com.incorporateapps.fakegps_route" />
+        <package android:name="com.blogspot.newapphorizons.fakegps" />
+        <package android:name="com.gsmartstudio.fakegps" />
+        <package android:name="com.lkr.fakelocation" />
+        <package android:name="com.rosteam.gpsemulator" />
+        <package android:name="com.theappninjas.fakegpsjoystick" />
+        <package android:name="com.theappninjas.gpsjoystick" />
+    </queries>
 </manifest>

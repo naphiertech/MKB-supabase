@@ -231,7 +231,6 @@ describe('useToast / Sileo adapter', () => {
       const modalMaxZ = Math.max(...readZIndices('src/components/common/Modal.tsx'));
       const riderDrawerMaxZ = Math.max(...readZIndices('src/components/rider/RiderMobileDrawer.tsx'));
       const payrollModalMaxZ = Math.max(
-        ...readZIndices('src/components/payroll/BulkParcelUploadModal.tsx'),
         ...readZIndices('src/components/payroll/RiderPayrollList.tsx'),
         ...readZIndices('src/pages/PayrollComputation.tsx'),
       );

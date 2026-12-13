@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
-const supabaseMocks = vi.hoisted(() => ({ from: vi.fn() }));
+const supabaseMocks = vi.hoisted(() => ({ from: vi.fn(), notifySyncComplete: vi.fn() }));
 
 vi.mock('../supabaseClient', () => ({
   supabase: { from: supabaseMocks.from },
+}));
+vi.mock('../nativeNotifications', () => ({
+  notifySyncComplete: supabaseMocks.notifySyncComplete,
 }));
 import {
   MAX_SYNC_RETRIES,
@@ -595,5 +598,47 @@ describe('SyncEngine recovery and replay guarantees', () => {
     expect(retry.upsert).toHaveBeenCalledWith(expect.objectContaining({ id: 'finalizer-row', time_in: '2026-08-04T00:03:00Z' }));
     expect(retry.upsert.mock.calls[0][0]).not.toHaveProperty('time_out');
     expect(item.payload.attendance_log_id).toBe('finalizer-row');
+  });
+
+  it('does not trigger notifySyncComplete when queued operations fail permanently', async () => {
+    supabaseMocks.notifySyncComplete.mockClear();
+    const item = queueItem('TIME_IN');
+    const storage = new MemoryStorageAdapter([item]);
+    const engine = new RecordingSyncEngine(engineOptions(storage));
+    engine.failWith = Object.assign(new Error('OUTSIDE_HUB_GEOFENCE'), { status: 400 });
+
+    await engine.start(identity);
+
+    expect(supabaseMocks.notifySyncComplete).not.toHaveBeenCalled();
+  });
+
+  it('drains operations enqueued while an active sync pass is already in flight', async () => {
+    const ping = queueItem('LOCATION_PING', { priority: 3 });
+    const storage = new MemoryStorageAdapter([ping]);
+    let enqueuedMidSync = false;
+
+    class ReentrantSyncEngine extends RecordingSyncEngine {
+      protected override async syncLocationPing(item: QueueItem): Promise<void> {
+        await super.syncLocationPing(item);
+        if (!enqueuedMidSync) {
+          enqueuedMidSync = true;
+          await storage.enqueue({
+            action: 'TIME_OUT',
+            riderId: 'rider-1',
+            idempotencyKey: 'time-out-mid-sync',
+            eventTimestamp: '2026-08-04T09:30:00.000Z',
+            payload: { rider_id: 'rider-1', date: '2026-08-04', attendance_log_id: 'log-1' },
+            priority: 1
+          });
+          void this.triggerSync();
+        }
+      }
+    }
+
+    const engine = new ReentrantSyncEngine(engineOptions(storage));
+    await engine.start(identity);
+
+    expect(engine.replayAttempts.map((i) => i.action)).toEqual(['LOCATION_PING', 'TIME_OUT']);
+    await expect(storage.getQueue()).resolves.toHaveLength(0);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import {
   parseFmsFleetOverviewXlsx,
   computeArrayBufferSha256,
@@ -9,12 +9,18 @@ import {
   normalizeHeaderString,
 } from './fmsParser';
 
-function createSyntheticWorkbook(data: Array<Record<string, unknown>>): ArrayBuffer {
-  const ws = XLSX.utils.json_to_sheet(data);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Fleet Overview');
-  const buffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
-  return buffer;
+async function createSyntheticWorkbook(data: Array<Record<string, unknown>>): Promise<ArrayBuffer> {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('Fleet Overview');
+  const headers = Array.from(new Set(data.flatMap((row) => Object.keys(row))));
+  if (headers.length > 0) {
+    sheet.addRow(headers);
+    for (const row of data) {
+      sheet.addRow(headers.map((h) => row[h] ?? ''));
+    }
+  }
+  const buffer = await workbook.xlsx.writeBuffer();
+  return buffer instanceof ArrayBuffer ? buffer : (buffer as Uint8Array).slice().buffer;
 }
 
 describe('fmsParser', () => {
@@ -126,7 +132,7 @@ describe('fmsParser', () => {
       },
     ];
 
-    const buffer = createSyntheticWorkbook(realExportStructure);
+    const buffer = await createSyntheticWorkbook(realExportStructure);
     const result = await parseFmsFleetOverviewXlsx(buffer, { expectedBusinessDate: '2026-08-30' });
 
     expect(result.rowCount).toBe(2);
@@ -157,7 +163,7 @@ describe('fmsParser', () => {
       },
     ];
 
-    const buffer = createSyntheticWorkbook(separateData);
+    const buffer = await createSyntheticWorkbook(separateData);
     const result = await parseFmsFleetOverviewXlsx(buffer);
 
     expect(result.rowCount).toBe(1);
@@ -177,7 +183,7 @@ describe('fmsParser', () => {
       },
     ];
 
-    const buffer = createSyntheticWorkbook(malformedData);
+    const buffer = await createSyntheticWorkbook(malformedData);
     await expect(parseFmsFleetOverviewXlsx(buffer)).rejects.toThrow(
       /Row 2: Malformed Driver Name 'Shamera Habibun Asali without brackets'/
     );
@@ -191,7 +197,7 @@ describe('fmsParser', () => {
       },
     ];
 
-    const buffer = createSyntheticWorkbook(invalidData);
+    const buffer = await createSyntheticWorkbook(invalidData);
     await expect(parseFmsFleetOverviewXlsx(buffer)).rejects.toThrow(
       /Unsupported FMS export format. Missing required columns:/
     );
@@ -210,7 +216,7 @@ describe('fmsParser', () => {
       },
     ];
 
-    const buffer = createSyntheticWorkbook(dataWithExtraColumns);
+    const buffer = await createSyntheticWorkbook(dataWithExtraColumns);
     const result = await parseFmsFleetOverviewXlsx(buffer);
     expect(result.rowCount).toBe(1);
     expect(result.rows[0].delivered).toBe(86);
@@ -234,7 +240,7 @@ describe('fmsParser', () => {
       },
     ];
 
-    const buffer = createSyntheticWorkbook(duplicateData);
+    const buffer = await createSyntheticWorkbook(duplicateData);
     const result = await parseFmsFleetOverviewXlsx(buffer);
     expect(result.rowCount).toBe(1);
     expect(result.rows[0].delivered).toBe(86);
@@ -253,7 +259,7 @@ describe('fmsParser', () => {
       },
     ];
 
-    const buffer = createSyntheticWorkbook(dateMismatchData);
+    const buffer = await createSyntheticWorkbook(dateMismatchData);
     const result = await parseFmsFleetOverviewXlsx(buffer, { expectedBusinessDate: '2026-09-01' });
     expect(result.rowCount).toBe(1);
     expect(result.warnings.some((w) => w.includes('differing from selected business date'))).toBe(true);

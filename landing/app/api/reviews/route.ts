@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 
-const turnstileSecretKey = process.env.TURNSTILE_SECRET_KEY || '1x0000000000000000000000000000000AA'; // Standard Cloudflare test secret key (always passes)
+const TURNSTILE_TEST_SECRET = '1x0000000000000000000000000000000AA';
 
 let supabaseInstance: ReturnType<typeof createClient> | null = null;
 function getSupabase() {
@@ -18,25 +18,68 @@ function getSupabase() {
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
-    const { name, rating, comment, role_title, turnstileToken } = body;
+    const isProduction = process.env.NODE_ENV === 'production';
+    const configuredSecret = process.env.TURNSTILE_SECRET_KEY?.trim() || '';
 
-    if (!name || !rating || !comment || !turnstileToken) {
+    if (isProduction && !configuredSecret) {
+      console.error('[Reviews API] TURNSTILE_SECRET_KEY is not configured in production.');
       return NextResponse.json(
-        { error: 'Name, rating, comment, and captcha verification are required.' },
+        { error: 'Review verification is temporarily unavailable.' },
+        { status: 503 }
+      );
+    }
+
+    let body: Record<string, unknown>;
+    try {
+      body = (await request.json()) as Record<string, unknown>;
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
+    }
+
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const roleTitle =
+      typeof body.role_title === 'string' && body.role_title.trim().length > 0
+        ? body.role_title.trim()
+        : null;
+    const comment = typeof body.comment === 'string' ? body.comment.trim() : '';
+    const ratingValue = typeof body.rating === 'number' ? body.rating : Number(body.rating);
+    const turnstileToken = typeof body.turnstileToken === 'string' ? body.turnstileToken.trim() : '';
+
+    if (name.length < 2 || name.length > 120) {
+      return NextResponse.json(
+        { error: 'Name must be between 2 and 120 characters.' },
+        { status: 400 }
+      );
+    }
+    if (roleTitle && roleTitle.length > 120) {
+      return NextResponse.json(
+        { error: 'Role or hub label must be 120 characters or fewer.' },
+        { status: 400 }
+      );
+    }
+    if (!Number.isInteger(ratingValue) || ratingValue < 1 || ratingValue > 5) {
+      return NextResponse.json(
+        { error: 'Rating must be a whole number from 1 to 5.' },
+        { status: 400 }
+      );
+    }
+    if (comment.length < 10 || comment.length > 2000) {
+      return NextResponse.json(
+        { error: 'Review comment must be between 10 and 2000 characters.' },
+        { status: 400 }
+      );
+    }
+    if (!turnstileToken || turnstileToken.length > 4096) {
+      return NextResponse.json(
+        { error: 'Captcha verification is required.' },
         { status: 400 }
       );
     }
 
-    // Debug logs for environment variables and tokens
-    console.log('[Turnstile Debug] Secret Key Length:', turnstileSecretKey ? turnstileSecretKey.length : 0);
-    console.log('[Turnstile Debug] Secret Key Masked:', turnstileSecretKey ? `${turnstileSecretKey.slice(0, 8)}...${turnstileSecretKey.slice(-4)}` : 'undefined');
-    console.log('[Turnstile Debug] Token Length:', turnstileToken ? turnstileToken.length : 0);
-
-    // Verify Cloudflare Turnstile token using standard form-urlencoded POST
-    // Use test secret key if client submitted a standard Cloudflare dummy/test token
-    const isTestToken = typeof turnstileToken === 'string' && turnstileToken.startsWith('XXXX.');
-    const effectiveSecret = isTestToken ? '1x0000000000000000000000000000000AA' : turnstileSecretKey;
+    // Allow Cloudflare's test secret only outside production builds.
+    const effectiveSecret = isProduction
+      ? configuredSecret
+      : configuredSecret || TURNSTILE_TEST_SECRET;
 
     const verificationUrl = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
     const response = await fetch(verificationUrl, {
@@ -50,11 +93,11 @@ export async function POST(request: Request) {
       }).toString(),
     });
 
-    const verificationResult = await response.json();
+    const verificationResult = (await response.json()) as { success?: boolean; ['error-codes']?: unknown };
     if (!verificationResult.success) {
-      console.warn('[Turnstile] Verification failed:', JSON.stringify(verificationResult));
+      console.warn('[Turnstile] Verification failed:', verificationResult['error-codes'] || 'unknown');
       return NextResponse.json(
-        { error: `Captcha validation failed. Error: ${JSON.stringify(verificationResult['error-codes'] || verificationResult)}` },
+        { error: 'Captcha validation failed. Please try again.' },
         { status: 400 }
       );
     }
@@ -64,8 +107,8 @@ export async function POST(request: Request) {
       .from('reviews') as any)
       .insert({
         name,
-        role_title: role_title || null,
-        rating: Number(rating),
+        role_title: roleTitle,
+        rating: ratingValue,
         comment,
         status: 'pending', // Forced to pending moderation
       });
@@ -92,9 +135,10 @@ export async function GET() {
   try {
     const { data, error } = await (getSupabase()
       .from('reviews') as any)
-      .select('*')
+      .select('id, name, role_title, rating, comment, created_at')
       .eq('status', 'approved')
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .limit(50);
 
     if (error) {
       console.error('[Reviews API] Fetch error:', error);

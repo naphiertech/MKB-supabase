@@ -1,17 +1,56 @@
 "use client"
 
-import { useRef } from "react"
+import { useRef, useState } from "react"
 import Image from "next/image"
 import Link from "next/link"
 import gsap from "gsap"
 import { useGSAP } from "@gsap/react"
 import { ScrollTrigger } from "gsap/ScrollTrigger"
-import { MapPin, Phone, Mail, ArrowRight } from "lucide-react"
+import { MapPin, Phone, Mail, ArrowRight, CheckCircle2 } from "lucide-react"
 import { SectionHeader } from "@/components/section-header"
 import { siteConfig, staticHubsList, hubMarketingMeta } from "@/lib/data"
 
+const INITIAL_FORM = {
+  firstName: "",
+  lastName: "",
+  email: "",
+  phone: "",
+  subject: "",
+  message: "",
+}
+
 export function ContactSection() {
   const containerRef = useRef<HTMLDivElement>(null)
+  const [form, setForm] = useState(INITIAL_FORM)
+  const [submittedMailto, setSubmittedMailto] = useState<string | null>(null)
+  const [formError, setFormError] = useState<string | null>(null)
+
+  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    const firstName = form.firstName.trim()
+    const lastName = form.lastName.trim()
+    const email = form.email.trim()
+    const phone = form.phone.trim()
+    const subject = form.subject.trim()
+    const message = form.message.trim()
+
+    if (!firstName || !lastName || !email || !subject || !message) {
+      setFormError("Please complete all required inquiry fields.")
+      return
+    }
+
+    setFormError(null)
+    const mailSubject = encodeURIComponent(`[MKBRiderTrack Inquiry] ${subject}`)
+    const mailBody = encodeURIComponent(
+      `Name: ${firstName} ${lastName}\n` +
+      `Email: ${email}\n` +
+      `Phone: ${phone || "N/A"}\n\n` +
+      `Message:\n${message}`
+    )
+    const mailtoUrl = `mailto:${siteConfig.email}?subject=${mailSubject}&body=${mailBody}`
+    setSubmittedMailto(mailtoUrl)
+    window.location.href = mailtoUrl
+  }
 
   useGSAP(
     () => {
@@ -94,7 +133,43 @@ export function ContactSection() {
                 Fill out the form below to request an operational demonstration, discuss multi-hub deployment, or consult with our engineering team.
               </p>
             </div>
-            <form className="mt-8 flex flex-col gap-5" onSubmit={(e) => e.preventDefault()}>
+            {submittedMailto ? (
+              <div className="mt-8 rounded-lg border border-[#dce3d0] bg-[#f5f5ef] p-6 space-y-4">
+                <div className="flex items-start gap-3">
+                  <CheckCircle2 size={20} className="shrink-0 text-[var(--orange)] mt-0.5" />
+                  <div>
+                    <h3 className="font-heading text-base font-bold text-[#282b26]">
+                      Inquiry Ready in Your Email Client
+                    </h3>
+                    <p className="mt-1 text-xs text-[#70766a] leading-relaxed">
+                      Your message for <span className="font-mono text-[#282b26]">{siteConfig.email}</span> has been prepared. If your email app did not open automatically, use the direct link below.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <a href={submittedMailto} className="button button-orange text-xs">
+                    <Mail size={14} />
+                    <span>Open Email Client</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubmittedMailto(null)
+                      setForm(INITIAL_FORM)
+                    }}
+                    className="button button-outline text-xs cursor-pointer"
+                  >
+                    Send Another Inquiry
+                  </button>
+                </div>
+              </div>
+            ) : (
+            <form className="mt-8 flex flex-col gap-5" onSubmit={handleSubmit}>
+              {formError && (
+                <p className="rounded-md border border-[#f3682c]/40 bg-[#fff5f0] px-3 py-2 text-xs text-[#b85a00]">
+                  {formError}
+                </p>
+              )}
               <div className="grid gap-5 md:grid-cols-2">
                 <div className="contact-form-item flex flex-col gap-1.5">
                   <label htmlFor="firstName" className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#70766a]">
@@ -102,6 +177,8 @@ export function ContactSection() {
                   </label>
                   <input
                     id="firstName"
+                    value={form.firstName}
+                    onChange={(e) => setForm((prev) => ({ ...prev, firstName: e.target.value }))}
                     placeholder="Alan"
                     required
                     className="h-10 text-xs border border-[#e7e8e2] bg-[#f5f5ef] focus:bg-[#ffffff] focus:border-[var(--orange)] rounded-md px-3 text-[#282b26] transition-colors outline-none"
@@ -113,6 +190,8 @@ export function ContactSection() {
                   </label>
                   <input
                     id="lastName"
+                    value={form.lastName}
+                    onChange={(e) => setForm((prev) => ({ ...prev, lastName: e.target.value }))}
                     placeholder="Reyes"
                     required
                     className="h-10 text-xs border border-[#e7e8e2] bg-[#f5f5ef] focus:bg-[#ffffff] focus:border-[var(--orange)] rounded-md px-3 text-[#282b26] transition-colors outline-none"
@@ -127,6 +206,8 @@ export function ContactSection() {
                   <input
                     id="email"
                     type="email"
+                    value={form.email}
+                    onChange={(e) => setForm((prev) => ({ ...prev, email: e.target.value }))}
                     placeholder="alan@example.com"
                     required
                     className="h-10 text-xs border border-[#e7e8e2] bg-[#f5f5ef] focus:bg-[#ffffff] focus:border-[var(--orange)] rounded-md px-3 text-[#282b26] transition-colors outline-none"
@@ -139,6 +220,8 @@ export function ContactSection() {
                   <input
                     id="phone"
                     type="tel"
+                    value={form.phone}
+                    onChange={(e) => setForm((prev) => ({ ...prev, phone: e.target.value }))}
                     placeholder="(062) 991-2345"
                     className="h-10 text-xs border border-[#e7e8e2] bg-[#f5f5ef] focus:bg-[#ffffff] focus:border-[var(--orange)] rounded-md px-3 text-[#282b26] transition-colors outline-none"
                   />
@@ -150,6 +233,8 @@ export function ContactSection() {
                 </label>
                 <input
                   id="subject"
+                  value={form.subject}
+                  onChange={(e) => setForm((prev) => ({ ...prev, subject: e.target.value }))}
                   placeholder="Enterprise demo request, hub deployment, API integration..."
                   required
                   className="h-10 text-xs border border-[#e7e8e2] bg-[#f5f5ef] focus:bg-[#ffffff] focus:border-[var(--orange)] rounded-md px-3 text-[#282b26] transition-colors outline-none"
@@ -161,6 +246,8 @@ export function ContactSection() {
                 </label>
                 <textarea
                   id="message"
+                  value={form.message}
+                  onChange={(e) => setForm((prev) => ({ ...prev, message: e.target.value }))}
                   placeholder="Describe your courier fleet size, operational sectors, and attendance or payroll requirements..."
                   rows={4}
                   className="text-xs border border-[#e7e8e2] bg-[#f5f5ef] focus:bg-[#ffffff] focus:border-[var(--orange)] rounded-md p-3 text-[#282b26] transition-colors outline-none resize-none"
@@ -177,6 +264,7 @@ export function ContactSection() {
                 </button>
               </div>
             </form>
+            )}
           </div>
 
           {/* Sidebar */}

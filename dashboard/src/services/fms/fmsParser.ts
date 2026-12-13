@@ -1,4 +1,4 @@
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 
 export interface FmsParsedRow {
   external_driver_id: string;
@@ -25,6 +25,26 @@ export interface FmsParseResult {
   rowCount: number;
   warnings: string[];
   parserVersion: 'fms_delivery_v3.0';
+}
+
+function unwrapExcelCellValue(value: ExcelJS.CellValue): unknown {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'object') {
+    if (value instanceof Date) return value;
+    if ('result' in value) {
+      return value.result ?? '';
+    }
+    if ('richText' in value && Array.isArray(value.richText)) {
+      return value.richText.map((part) => part.text ?? '').join('');
+    }
+    if ('text' in value) {
+      return value.text ?? '';
+    }
+    if ('error' in value) {
+      return '';
+    }
+  }
+  return value;
 }
 
 /**
@@ -116,15 +136,44 @@ export function parseCombinedDriverIdentity(raw: string): { driverId: string; dr
   return { driverId, driverName };
 }
 
+function formatUtcDateAsManilaIso(dateObj: Date): { iso: string; raw: string; datePart: string } {
+  const y = String(dateObj.getUTCFullYear());
+  const m = String(dateObj.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getUTCDate()).padStart(2, '0');
+  const H = String(dateObj.getUTCHours()).padStart(2, '0');
+  const M = String(dateObj.getUTCMinutes()).padStart(2, '0');
+  const S = String(dateObj.getUTCSeconds()).padStart(2, '0');
+  const datePart = `${y}-${m}-${d}`;
+  return {
+    iso: `${datePart}T${H}:${M}:${S}+08:00`,
+    raw: `${datePart} ${H}:${M}:${S}`,
+    datePart,
+  };
+}
+
 /**
  * Parses timestamp string from FMS, extracting ISO timestamp in Asia/Manila.
  */
 export function parseFmsTimestamp(val: unknown): { iso: string | null; raw: string | null; datePart: string | null } {
   if (!val) return { iso: null, raw: null, datePart: null };
+
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    return formatUtcDateAsManilaIso(val);
+  }
+
+  // Handle excel serial numeric dates if passed
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    const excelMs = Math.round((val - 25569) * 86400 * 1000);
+    const parsedDate = new Date(excelMs);
+    if (!Number.isNaN(parsedDate.getTime())) {
+      return formatUtcDateAsManilaIso(parsedDate);
+    }
+  }
+
   const raw = String(val).trim();
   if (raw === '' || raw === '-' || raw === 'N/A') return { iso: null, raw: null, datePart: null };
 
-  // Common FMS patterns: YYYY-MM-DD HH:mm:ss, YYYY/MM/DD HH:mm:ss, DD/MM/YYYY HH:mm:ss
+  // Common FMS patterns: YYYY-MM-DD HH:mm:ss, YYYY/MM/DD HH:mm:ss
   const isoMatch = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/);
   if (isoMatch) {
     const year = isoMatch[1];
@@ -139,26 +188,6 @@ export function parseFmsTimestamp(val: unknown): { iso: string | null; raw: stri
     return { iso, raw, datePart };
   }
 
-  // Handle excel numeric dates if passed
-  if (typeof val === 'number') {
-    try {
-      const parsedDate = XLSX.SSF.parse_date_code(val);
-      if (parsedDate) {
-        const y = String(parsedDate.y);
-        const m = String(parsedDate.m).padStart(2, '0');
-        const d = String(parsedDate.d).padStart(2, '0');
-        const datePart = `${y}-${m}-${d}`;
-        const H = String(parsedDate.H || 0).padStart(2, '0');
-        const M = String(parsedDate.M || 0).padStart(2, '0');
-        const S = String(parsedDate.S || 0).padStart(2, '0');
-        const iso = `${datePart}T${H}:${M}:${S}+08:00`;
-        return { iso, raw: `${datePart} ${H}:${M}:${S}`, datePart };
-      }
-    } catch {
-      // ignore
-    }
-  }
-
   return { iso: null, raw, datePart: null };
 }
 
@@ -171,23 +200,56 @@ export async function parseFmsFleetOverviewXlsx(
 ): Promise<FmsParseResult> {
   const sha256 = await computeArrayBufferSha256(buffer);
 
-  const workbook = XLSX.read(buffer, { type: 'array', cellDates: false });
-  if (!workbook.SheetNames || workbook.SheetNames.length === 0) {
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(buffer as never);
+
+  if (!workbook.worksheets || workbook.worksheets.length === 0) {
     throw new Error('Unsupported FMS export format: Workbook contains no sheets.');
   }
 
-  const firstSheetName = workbook.SheetNames[0];
-  const worksheet = workbook.Sheets[firstSheetName];
-  if (!worksheet) {
+  const worksheet = workbook.worksheets[0];
+  if (!worksheet || worksheet.rowCount === 0) {
     throw new Error('Unsupported FMS export format: First sheet is empty.');
   }
 
-  const rawJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, { defval: '' });
-  if (rawJson.length === 0) {
+  const headerRow = worksheet.getRow(1);
+  const columnKeys = new Map<number, string>();
+  const headers: string[] = [];
+
+  headerRow.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+    const headerText = String(unwrapExcelCellValue(cell.value) ?? '').trim();
+    if (headerText) {
+      columnKeys.set(colNumber, headerText);
+      headers.push(headerText);
+    }
+  });
+
+  if (headers.length === 0 || worksheet.rowCount < 2) {
     throw new Error('Unsupported FMS export format: Sheet contains no data rows.');
   }
 
-  const headers = Object.keys(rawJson[0]);
+  const rawJson: Array<Record<string, unknown>> = [];
+  for (let rowNumber = 2; rowNumber <= worksheet.rowCount; rowNumber += 1) {
+    const sheetRow = worksheet.getRow(rowNumber);
+    const record: Record<string, unknown> = {};
+    let hasValue = false;
+
+    for (const [colNumber, headerKey] of columnKeys.entries()) {
+      const value = unwrapExcelCellValue(sheetRow.getCell(colNumber).value);
+      record[headerKey] = value;
+      if (value !== '' && value !== null && value !== undefined) {
+        hasValue = true;
+      }
+    }
+
+    if (hasValue) {
+      rawJson.push(record);
+    }
+  }
+
+  if (rawJson.length === 0) {
+    throw new Error('Unsupported FMS export format: Sheet contains no data rows.');
+  }
 
   // Identify driver identity columns (Supports combined Form A: 'Driver Name' = '[410740] Name', or separate Form B)
   const driverNameKey = findColumnKey(headers, ['Driver Name', 'Driver', 'DriverName', 'Name']);

@@ -32,17 +32,49 @@ async function handleRangeRequest(request, cachedResponse) {
 
   try {
     const arrayBuffer = await cachedResponse.arrayBuffer();
-    const parts = rangeHeader.replace(/bytes=/, "").split("-");
-    const start = parseInt(parts[0], 10);
-    const end = parts[1] ? parseInt(parts[1], 10) : arrayBuffer.byteLength - 1;
+    const total = arrayBuffer.byteLength;
+    const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+    if (!match || total === 0 || (!match[1] && !match[2])) {
+      return new Response(null, {
+        status: 416,
+        statusText: 'Range Not Satisfiable',
+        headers: { 'Content-Range': `bytes */${total}` }
+      });
+    }
+
+    let start;
+    let end;
+    if (!match[1]) {
+      const suffixLength = parseInt(match[2], 10);
+      if (!Number.isFinite(suffixLength) || suffixLength <= 0) {
+        return new Response(null, {
+          status: 416,
+          statusText: 'Range Not Satisfiable',
+          headers: { 'Content-Range': `bytes */${total}` }
+        });
+      }
+      start = Math.max(0, total - suffixLength);
+      end = total - 1;
+    } else {
+      start = parseInt(match[1], 10);
+      end = match[2] ? Math.min(parseInt(match[2], 10), total - 1) : total - 1;
+    }
+
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || start > end) {
+      return new Response(null, {
+        status: 416,
+        statusText: 'Range Not Satisfiable',
+        headers: { 'Content-Range': `bytes */${total}` }
+      });
+    }
 
     const slicedBuffer = arrayBuffer.slice(start, end + 1);
-    
+
     return new Response(slicedBuffer, {
       status: 206,
       statusText: 'Partial Content',
       headers: {
-        'Content-Range': `bytes ${start}-${end}/${arrayBuffer.byteLength}`,
+        'Content-Range': `bytes ${start}-${end}/${total}`,
         'Content-Length': slicedBuffer.byteLength.toString(),
         'Content-Type': cachedResponse.headers.get('content-type') || 'video/mp4',
         'Cache-Control': 'public, max-age=31536000',
@@ -66,9 +98,10 @@ self.addEventListener('fetch', (event) => {
   // Intercept images and videos (from both local public directory and external CDNs like Unsplash & Pexels)
   const isImage = /\.(png|jpg|jpeg|gif|webp|svg|avif|ico)$/i.test(url.pathname) || 
                   url.hostname.includes('unsplash.com') || 
-                  url.hostname.includes('pexels.com/image');
+                  url.hostname.includes('images.pexels.com');
   const isVideo = /\.(mp4|webm|ogg)$/i.test(url.pathname) || 
-                  url.pathname.includes('pexels.com/download/video') || 
+                  url.hostname.includes('videos.pexels.com') || 
+                  (url.hostname.endsWith('pexels.com') && url.pathname.includes('/download/video')) || 
                   url.pathname.includes('/video/');
 
   if (isImage || isVideo) {

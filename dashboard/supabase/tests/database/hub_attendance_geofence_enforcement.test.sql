@@ -202,6 +202,9 @@ select throws_ok(
 -- TEST 6: TIME OUT REQUIRES FRESH GPS & HUB GEOFENCE
 -- ============================================================================
 
+-- Advance deterministic test clock past the 17:00 Manila Time Out opening window
+select set_config('app.test_clock', '2026-09-29 17:30:00+08', true);
+
 -- Time Out with stale GPS rejected
 select throws_ok(
   $$select public.record_my_time_out(14.5547, 121.0244, 5.0, private.get_attendance_clock() - interval '130 seconds')$$,

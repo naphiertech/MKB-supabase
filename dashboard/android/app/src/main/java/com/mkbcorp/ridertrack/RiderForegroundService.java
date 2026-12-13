@@ -45,6 +45,13 @@ public class RiderForegroundService extends Service implements LocationListener 
     private static final String OFFLINE_QUEUE_KEY = "queued_breadcrumbs";
     private static final int MAX_OFFLINE_BUFFER = 200;
 
+    public static final String ACTION_STOP = "STOP";
+    public static final String ACTION_UPDATE_TOKEN = "UPDATE_TOKEN";
+
+    private static final int POST_OK = 1;
+    private static final int POST_TRANSIENT_FAILURE = 0;
+    private static final int POST_AUTH_ERROR = -1;
+
     private static volatile boolean sIsRunning = false;
     private final Object bufferLock = new Object();
 
@@ -56,6 +63,7 @@ public class RiderForegroundService extends Service implements LocationListener 
     private String supabaseUrl = null;
     private String supabaseAnonKey = null;
     private String authToken = null;
+    private volatile boolean authExpired = false;
 
     public static boolean isRunning() {
         return sIsRunning;
@@ -70,21 +78,63 @@ public class RiderForegroundService extends Service implements LocationListener 
     @SuppressLint("WakelockTimeout")
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && "STOP".equals(intent.getAction())) {
+        if (intent == null && (riderId == null || riderId.trim().isEmpty())) {
             stopTracking();
             stopSelf();
             return START_NOT_STICKY;
         }
 
+        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            stopTracking();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        if (intent != null && ACTION_UPDATE_TOKEN.equals(intent.getAction())) {
+            String freshToken = intent.getStringExtra("authToken");
+            if (freshToken != null && !freshToken.trim().isEmpty()) {
+                this.authToken = freshToken;
+                this.authExpired = false;
+                if (sIsRunning && riderId != null && supabaseUrl != null) {
+                    new Thread(() -> {
+                        flushOfflineBuffer();
+                        if (!authExpired) {
+                            updateNotification("Active duty · GPS synced");
+                        }
+                    }).start();
+                }
+            }
+            return START_NOT_STICKY;
+        }
+
         if (intent != null) {
-            riderId = intent.getStringExtra("riderId");
+            String nextRiderId = intent.getStringExtra("riderId");
+            if (nextRiderId != null && !nextRiderId.trim().isEmpty()) {
+                riderId = nextRiderId;
+            }
             String customHub = intent.getStringExtra("hubName");
             if (customHub != null && !customHub.trim().isEmpty()) {
                 hubName = customHub;
             }
-            supabaseUrl = intent.getStringExtra("supabaseUrl");
-            supabaseAnonKey = intent.getStringExtra("supabaseAnonKey");
-            authToken = intent.getStringExtra("authToken");
+            String nextUrl = intent.getStringExtra("supabaseUrl");
+            if (nextUrl != null && !nextUrl.trim().isEmpty()) {
+                supabaseUrl = nextUrl;
+            }
+            String nextAnonKey = intent.getStringExtra("supabaseAnonKey");
+            if (nextAnonKey != null && !nextAnonKey.trim().isEmpty()) {
+                supabaseAnonKey = nextAnonKey;
+            }
+            String nextAuthToken = intent.getStringExtra("authToken");
+            if (nextAuthToken != null && !nextAuthToken.trim().isEmpty()) {
+                authToken = nextAuthToken;
+                authExpired = false;
+            }
+        }
+
+        if (riderId == null || riderId.trim().isEmpty()) {
+            stopTracking();
+            stopSelf();
+            return START_NOT_STICKY;
         }
 
         Notification notification = buildNotification("Realtime GPS tracking is active for " + hubName);
@@ -92,6 +142,13 @@ public class RiderForegroundService extends Service implements LocationListener 
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
         } else {
             startForeground(NOTIFICATION_ID, notification);
+        }
+
+        // Release any prior WakeLock before acquiring to prevent overlapping 12h locks
+        if (wakeLock != null && wakeLock.isHeld()) {
+            try {
+                wakeLock.release();
+            } catch (Exception ignored) {}
         }
 
         // Acquire WakeLock to keep CPU executing when screen is locked
@@ -108,7 +165,7 @@ public class RiderForegroundService extends Service implements LocationListener 
         startLocationTracking();
         sIsRunning = true;
 
-        return START_STICKY;
+        return START_NOT_STICKY;
     }
 
     private void createNotificationChannel() {
@@ -180,6 +237,7 @@ public class RiderForegroundService extends Service implements LocationListener 
         }
 
         try {
+            locationManager.removeUpdates(this);
             if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                 locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 15000L, 5f, this);
             }
@@ -324,9 +382,19 @@ public class RiderForegroundService extends Service implements LocationListener 
             return;
         }
 
-        if (postLocationPayload(payload)) {
+        if (authExpired) {
+            int queued = enqueueOfflineBreadcrumb(payload);
+            updateNotification("Active duty · Session refresh required (" + queued + " GPS queued)");
+            return;
+        }
+
+        int postStatus = postLocationPayload(payload);
+        if (postStatus == POST_OK) {
             flushOfflineBuffer();
             updateNotification("Active duty · GPS synced at " + formattedTime);
+        } else if (postStatus == POST_AUTH_ERROR) {
+            int queued = enqueueOfflineBreadcrumb(payload);
+            updateNotification("Active duty · Session refresh required (" + queued + " GPS queued)");
         } else {
             int queued = enqueueOfflineBreadcrumb(payload);
             updateNotification("Active duty · Offline (" + queued + " GPS queued)");
@@ -363,16 +431,17 @@ public class RiderForegroundService extends Service implements LocationListener 
                 if (queue.length() == 0) return;
 
                 JSONArray remaining = new JSONArray();
-                boolean networkFailed = false;
+                boolean stopFlush = false;
                 for (int i = 0; i < queue.length(); i++) {
                     JSONObject item = queue.optJSONObject(i);
                     if (item == null) continue;
-                    if (networkFailed) {
+                    if (stopFlush) {
                         remaining.put(item);
                         continue;
                     }
-                    if (!postLocationPayload(item)) {
-                        networkFailed = true;
+                    int status = postLocationPayload(item);
+                    if (status != POST_OK) {
+                        stopFlush = true;
                         remaining.put(item);
                     }
                 }
@@ -384,7 +453,7 @@ public class RiderForegroundService extends Service implements LocationListener 
         }
     }
 
-    private boolean postLocationPayload(JSONObject payload) {
+    private int postLocationPayload(JSONObject payload) {
         HttpURLConnection conn = null;
         try {
             URL url = new URL(supabaseUrl.replaceAll("/$", "") + "/rest/v1/rider_locations");
@@ -410,17 +479,22 @@ public class RiderForegroundService extends Service implements LocationListener 
             int responseCode = conn.getResponseCode();
             if (responseCode >= 200 && responseCode < 300) {
                 Log.d(TAG, "Background GPS breadcrumb posted to Supabase successfully: " + responseCode);
-                return true;
+                return POST_OK;
             }
             if (responseCode == 409) {
                 // Already synced (idempotent duplicate UUID)
-                return true;
+                return POST_OK;
+            }
+            if (responseCode == 401 || responseCode == 403) {
+                authExpired = true;
+                Log.w(TAG, "Supabase rejected breadcrumb auth (" + responseCode + "); waiting for token refresh.");
+                return POST_AUTH_ERROR;
             }
             Log.w(TAG, "Supabase breadcrumb post returned code: " + responseCode);
-            return false;
+            return POST_TRANSIENT_FAILURE;
         } catch (Exception e) {
             Log.w(TAG, "Failed to send background GPS breadcrumb to Supabase:", e);
-            return false;
+            return POST_TRANSIENT_FAILURE;
         } finally {
             if (conn != null) {
                 conn.disconnect();

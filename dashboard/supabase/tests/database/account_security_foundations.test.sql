@@ -18,7 +18,7 @@ select ok(
   'users retains explicit update policies'
 );
 select is(
-  (select count(*)::integer from pg_policies where schemaname = 'public' and tablename = 'violations' and cmd = 'INSERT'),
+  (select count(*)::integer from pg_policies where schemaname = 'public' and tablename = 'violations' and cmd = 'INSERT' and permissive = 'PERMISSIVE'),
   1,
   'manual flags use the single authenticated Admin/HR insert path'
 );

@@ -4,6 +4,7 @@
  */
 
 export const SYNC_QUEUE_CHANGED_EVENT = 'attenrider-sync-queue-changed';
+export const MAX_SYNC_RETRIES = 5;
 
 export type QueueAction = 'TIME_IN' | 'TIME_OUT' | 'LOCATION_PING';
 

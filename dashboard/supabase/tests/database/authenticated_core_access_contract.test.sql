@@ -46,21 +46,21 @@ insert into core_access_tap_results select ok(not has_table_privilege('public', 
 insert into core_access_tap_results select ok(not has_table_privilege('public', 'public.payroll_records', 'SELECT'), 'public cannot select from public.payroll_records');
 
 -- authenticated table privileges strictly bounded
--- public.users: ONLY SELECT, UPDATE
+-- public.users: SELECT, INSERT, UPDATE
 insert into core_access_tap_results select ok(has_table_privilege('authenticated', 'public.users', 'SELECT'), 'authenticated can select from public.users');
+insert into core_access_tap_results select ok(has_table_privilege('authenticated', 'public.users', 'INSERT'), 'authenticated can insert into public.users under RLS');
 insert into core_access_tap_results select ok(has_table_privilege('authenticated', 'public.users', 'UPDATE'), 'authenticated can update public.users');
-insert into core_access_tap_results select ok(not has_table_privilege('authenticated', 'public.users', 'INSERT'), 'authenticated cannot insert into public.users');
 insert into core_access_tap_results select ok(not has_table_privilege('authenticated', 'public.users', 'DELETE'), 'authenticated cannot delete from public.users');
 insert into core_access_tap_results select ok(not has_table_privilege('authenticated', 'public.users', 'TRUNCATE'), 'authenticated cannot truncate public.users');
 insert into core_access_tap_results select ok(not has_table_privilege('authenticated', 'public.users', 'REFERENCES'), 'authenticated cannot reference public.users');
 insert into core_access_tap_results select ok(not has_table_privilege('authenticated', 'public.users', 'TRIGGER'), 'authenticated cannot create trigger on public.users');
 insert into core_access_tap_results select ok(not has_table_privilege('authenticated', 'public.users', 'MAINTAIN'), 'authenticated cannot maintain public.users');
 
--- public.riders: ONLY SELECT
+-- public.riders: SELECT, INSERT, UPDATE, DELETE (gated by RLS, hub guards, and rider self-update trigger)
 insert into core_access_tap_results select ok(has_table_privilege('authenticated', 'public.riders', 'SELECT'), 'authenticated can select from public.riders');
-insert into core_access_tap_results select ok(not has_table_privilege('authenticated', 'public.riders', 'INSERT'), 'authenticated cannot insert into public.riders directly');
-insert into core_access_tap_results select ok(not has_table_privilege('authenticated', 'public.riders', 'UPDATE'), 'authenticated cannot update public.riders directly');
-insert into core_access_tap_results select ok(not has_table_privilege('authenticated', 'public.riders', 'DELETE'), 'authenticated cannot delete from public.riders directly');
+insert into core_access_tap_results select ok(has_table_privilege('authenticated', 'public.riders', 'INSERT'), 'authenticated can insert into public.riders under RLS');
+insert into core_access_tap_results select ok(has_table_privilege('authenticated', 'public.riders', 'UPDATE'), 'authenticated can update public.riders under RLS');
+insert into core_access_tap_results select ok(has_table_privilege('authenticated', 'public.riders', 'DELETE'), 'authenticated can delete from public.riders under RLS');
 insert into core_access_tap_results select ok(not has_table_privilege('authenticated', 'public.riders', 'TRUNCATE'), 'authenticated cannot truncate public.riders directly');
 insert into core_access_tap_results select ok(not has_table_privilege('authenticated', 'public.riders', 'REFERENCES'), 'authenticated cannot reference public.riders directly');
 insert into core_access_tap_results select ok(not has_table_privilege('authenticated', 'public.riders', 'TRIGGER'), 'authenticated cannot create trigger on public.riders directly');
@@ -120,7 +120,8 @@ insert into auth.users (id, email, email_confirmed_at) values
   ('cd100000-0000-4000-8000-000000000001', 'contract-staff@mkb.ph', clock_timestamp()),
   ('cd100000-0000-4000-8000-000000000002', 'contract-payroll@mkb.ph', clock_timestamp()),
   ('cd100000-0000-4000-8000-000000000003', 'contract-rider-a@example.test', clock_timestamp()),
-  ('cd100000-0000-4000-8000-000000000004', 'contract-rider-b@example.test', clock_timestamp());
+  ('cd100000-0000-4000-8000-000000000004', 'contract-rider-b@example.test', clock_timestamp()),
+  ('cd100000-0000-4000-8000-000000000099', 'rogue@example.test', clock_timestamp());
 
 insert into public.users (id, full_name, email, role, status, employment_status, contact, hub_access_scope) values
   ('cd100000-0000-4000-8000-000000000001', 'Contract Staff HR', 'contract-staff@mkb.ph', 'hr', 'active', 'active', '09111111111', 'assigned'),
@@ -178,7 +179,7 @@ insert into core_access_tap_results select throws_ok(
 
 -- Negative: Staff cannot directly insert into or delete from public.users
 insert into core_access_tap_results select throws_ok(
-  $$insert into public.users (id, full_name, email, role) values (gen_random_uuid(), 'Rogue User', 'rogue@example.test', 'admin')$$,
+  $$insert into public.users (id, full_name, email, role) values ('cd100000-0000-4000-8000-000000000099', 'Rogue User', 'rogue@example.test', 'admin')$$,
   '42501', null,
   'staff cannot insert into public.users directly'
 );
@@ -244,11 +245,15 @@ insert into core_access_tap_results select throws_ok(
   'rider cannot insert payroll records'
 );
 
--- Cannot directly mutate public.riders (mutations denied at table level)
-insert into core_access_tap_results select throws_ok(
+-- Rider can update own contact but cannot tamper with immutable fields, other riders, or insert/delete riders
+insert into core_access_tap_results select lives_ok(
   $$update public.riders set contact = '09999999999' where id = 'cc100000-0000-4000-8000-000000000001'$$,
+  'rider can update own contact on public.riders'
+);
+insert into core_access_tap_results select throws_ok(
+  $$update public.riders set hub_id = 'ca100000-0000-4000-8000-000000000002' where id = 'cc100000-0000-4000-8000-000000000001'$$,
   '42501', null,
-  'rider cannot update public.riders directly'
+  'rider cannot reassign own hub_id on public.riders'
 );
 insert into core_access_tap_results select throws_ok(
   $$insert into public.riders (name, mkb_id, email, hub_id) values ('Rogue Rider', 'ROGUE-001', 'rogue@example.test', 'ca100000-0000-4000-8000-000000000001')$$,

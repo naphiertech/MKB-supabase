@@ -116,6 +116,7 @@ public class DeviceSecurityPlugin extends Plugin {
 
         boolean isRooted = detectRootedDevice();
         JSArray mockApps = detectInstalledMockApps(context);
+        boolean blocked = devOptionsEnabled || isRooted || mockApps.length() > 0;
 
         JSObject ret = new JSObject();
         ret.put("isDevelopmentSettingsEnabled", devOptionsEnabled);
@@ -123,7 +124,7 @@ public class DeviceSecurityPlugin extends Plugin {
         ret.put("isDebugBuild", isDebug);
         ret.put("isRooted", isRooted);
         ret.put("detectedMockApps", mockApps);
-        ret.put("blocked", devOptionsEnabled);
+        ret.put("blocked", blocked);
         call.resolve(ret);
     }
 

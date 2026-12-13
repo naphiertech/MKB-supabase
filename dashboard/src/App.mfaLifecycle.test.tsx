@@ -269,5 +269,22 @@ describe('application MFA security-gate lifecycle', () => {
     expect(mocks.getMfaState).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain('Admin dashboard');
   });
+
+  it('fails closed for staff MFA when offline instead of admitting at AAL1', async () => {
+    const originalOnLine = navigator.onLine;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    try {
+      mocks.authState.isReady = true;
+      await act(async () => root.render(<App />));
+      await flush();
+
+      expect(mocks.getMfaState).not.toHaveBeenCalled();
+      expect(container.textContent).toContain('Security verification unavailable');
+      expect(container.textContent).toContain('Internet connection required to verify account security.');
+      expect(container.textContent).not.toContain('Admin dashboard');
+    } finally {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: originalOnLine });
+    }
+  });
 });
 

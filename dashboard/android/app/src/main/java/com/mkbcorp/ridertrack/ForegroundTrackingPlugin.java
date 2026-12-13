@@ -80,10 +80,8 @@ public class ForegroundTrackingPlugin extends Plugin {
     public void stopTracking(PluginCall call) {
         Context context = getContext();
         Intent intent = new Intent(context, RiderForegroundService.class);
-        intent.setAction("STOP");
 
         try {
-            context.startService(intent);
             context.stopService(intent);
             JSObject res = new JSObject();
             res.put("status", "stopped");
@@ -95,9 +93,48 @@ public class ForegroundTrackingPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void updateAuthToken(PluginCall call) {
+        String authToken = call.getString("authToken");
+        if (authToken == null || authToken.trim().isEmpty()) {
+            call.reject("Missing authToken");
+            return;
+        }
+
+        if (!RiderForegroundService.isRunning()) {
+            JSObject res = new JSObject();
+            res.put("status", "ignored");
+            call.resolve(res);
+            return;
+        }
+
+        Context context = getContext();
+        Intent intent = new Intent(context, RiderForegroundService.class);
+        intent.setAction(RiderForegroundService.ACTION_UPDATE_TOKEN);
+        intent.putExtra("authToken", authToken);
+
+        try {
+            context.startService(intent);
+            JSObject res = new JSObject();
+            res.put("status", "updated");
+            call.resolve(res);
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to update RiderForegroundService auth token:", e);
+            call.reject("Failed to update foreground service auth token: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
     public void isTracking(PluginCall call) {
         JSObject res = new JSObject();
         res.put("active", RiderForegroundService.isRunning());
         call.resolve(res);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (sInstance == this) {
+            sInstance = null;
+        }
+        super.handleOnDestroy();
     }
 }

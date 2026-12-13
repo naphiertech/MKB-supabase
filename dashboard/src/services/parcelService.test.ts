@@ -523,7 +523,7 @@ describe('payroll deletion & read purity tests', () => {
         cutoff_end: '2026-08-15',
         status: 'draft',
       })
-    ], { onConflict: 'rider_id,cutoff_start' });
+    ], { onConflict: 'rider_id,cutoff_start', ignoreDuplicates: true });
 
     expect(mocks.rpc).toHaveBeenCalledWith('refresh_draft_payroll_record', {
       p_payroll_record_id: 'new-draft-id',
@@ -584,11 +584,13 @@ describe('getArchivedPayrollCutoffsSummary status aggregation', () => {
     const query = {
       select: vi.fn(),
       order: vi.fn(),
+      range: vi.fn(),
       eq: vi.fn(),
     };
     query.select.mockReturnValue(query);
-    query.order.mockResolvedValue({ data: rows, error: null });
+    query.order.mockReturnValue(query);
     query.eq.mockReturnValue(query);
+    query.range.mockResolvedValue({ data: rows, error: null });
     mocks.from.mockReturnValue(query);
   }
 

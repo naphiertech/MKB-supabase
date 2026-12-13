@@ -1,6 +1,11 @@
 -- Enforce employment start date and post-17:00 Manila onboarding boundary in public.is_rider_employed_on,
 -- and filter executive analytics and attendance_logs RLS by employment start date.
 
+ALTER TABLE public.users
+  ADD COLUMN IF NOT EXISTS employment_type text,
+  ADD COLUMN IF NOT EXISTS date_of_hire date,
+  ADD COLUMN IF NOT EXISTS notes text;
+
 CREATE OR REPLACE FUNCTION public.is_rider_employed_on(p_rider_id uuid, p_business_date date)
  RETURNS boolean
  LANGUAGE sql

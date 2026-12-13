@@ -38,7 +38,6 @@ export function TestimonialsSection() {
   })
   const [turnstileToken, setTurnstileToken] = useState<string>("")
   const [turnstileKey, setTurnstileKey] = useState(0)
-  const [fallbackToTestKey, setFallbackToTestKey] = useState(false)
 
   const isLocalhost =
     typeof window !== "undefined" &&
@@ -47,9 +46,10 @@ export function TestimonialsSection() {
       window.location.hostname.endsWith(".local") ||
       window.location.hostname === "")
 
+  const configuredSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim() || ""
   const effectiveSiteKey = isLocalhost
-    ? "1x00000000000000000000AA"
-    : process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "1x00000000000000000000AA"
+    ? configuredSiteKey || "1x00000000000000000000AA"
+    : configuredSiteKey
 
   const fetchReviews = async () => {
     try {
@@ -138,7 +138,6 @@ export function TestimonialsSection() {
     setIsSuccess(false)
     setError(null)
     setTurnstileToken("")
-    setFallbackToTestKey(false)
     setTurnstileKey((k) => k + 1)
   }
 
@@ -222,7 +221,6 @@ export function TestimonialsSection() {
                         onClick={() => {
                           setError(null)
                           setTurnstileToken("")
-                          setFallbackToTestKey(true)
                           setTurnstileKey((k) => k + 1)
                         }}
                         className="underline font-semibold hover:text-[#282b26] cursor-pointer shrink-0"
@@ -312,34 +310,32 @@ export function TestimonialsSection() {
                     </div>
 
                     <div className="pt-2 flex justify-center min-h-[65px] items-center">
-                      <Turnstile
-                        key={`turnstile-${turnstileKey}`}
-                        siteKey={
-                          fallbackToTestKey
-                            ? "1x00000000000000000000AA"
-                            : effectiveSiteKey
-                        }
-                        options={{
-                          theme: "light",
-                          retry: "auto",
-                          retryInterval: 3000,
-                          refreshExpired: "auto",
-                        }}
-                        onSuccess={(token) => {
-                          setTurnstileToken(token)
-                          setError(null)
-                        }}
-                        onError={(errCode) => {
-                          console.warn("[Turnstile] Widget error:", errCode)
-                          if (!fallbackToTestKey && effectiveSiteKey !== "1x00000000000000000000AA") {
-                            setFallbackToTestKey(true)
-                            setTurnstileKey((k) => k + 1)
-                          } else {
+                      {effectiveSiteKey ? (
+                        <Turnstile
+                          key={`turnstile-${turnstileKey}`}
+                          siteKey={effectiveSiteKey}
+                          options={{
+                            theme: "light",
+                            retry: "auto",
+                            retryInterval: 3000,
+                            refreshExpired: "auto",
+                          }}
+                          onSuccess={(token) => {
+                            setTurnstileToken(token)
+                            setError(null)
+                          }}
+                          onError={(errCode) => {
+                            console.warn("[Turnstile] Widget error:", errCode)
+                            setTurnstileToken("")
                             setError("Captcha verification failed. Click Retry or refresh.")
-                          }
-                        }}
-                        onExpire={() => setTurnstileToken("")}
-                      />
+                          }}
+                          onExpire={() => setTurnstileToken("")}
+                        />
+                      ) : (
+                        <p className="text-xs text-[#b85a00] text-center">
+                          Captcha verification is currently unavailable.
+                        </p>
+                      )}
                     </div>
                   </div>
 

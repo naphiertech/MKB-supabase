@@ -119,7 +119,7 @@ export async function getAttendanceLogs(filters?: {
     .select('*');
 
   if (filters?.status) {
-    query = query.eq('status', filters.status);
+    query = query.eq('log_status', filters.status);
   }
   if (filters?.dateFrom) {
     query = query.gte('date', filters.dateFrom);
@@ -191,7 +191,7 @@ export async function getAttendanceLogs(filters?: {
   });
 
   // Fetch matching violations and activity logs to build historical timelines
-  const riderIds = result.map(r => r.riderId);
+  const riderIds = Array.from(new Set(result.map(r => r.riderId)));
   const dates = result.map(r => r.date).filter(Boolean);
 
   if (options.includeEvents !== false && riderIds.length > 0 && dates.length > 0) {
@@ -204,15 +204,15 @@ export async function getAttendanceLogs(filters?: {
           .from('violations')
           .select('rider_id, zone_name, type, created_at')
           .in('rider_id', riderIds)
-          .gte('created_at', `${minDate}T00:00:00Z`)
-          .lte('created_at', `${maxDate}T23:59:59Z`),
+          .gte('created_at', `${minDate}T00:00:00+08:00`)
+          .lte('created_at', `${maxDate}T23:59:59.999+08:00`),
         supabase
           .from('activity_logs')
           .select('rider_id, event_type, description, metadata, created_at')
           .in('rider_id', riderIds)
           .in('event_type', ['geofence_exit', 'geofence_enter'])
-          .gte('created_at', `${minDate}T00:00:00Z`)
-          .lte('created_at', `${maxDate}T23:59:59Z`)
+          .gte('created_at', `${minDate}T00:00:00+08:00`)
+          .lte('created_at', `${maxDate}T23:59:59.999+08:00`)
       ]);
 
       const dbViolations = violationsRes.data || [];

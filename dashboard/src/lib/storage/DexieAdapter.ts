@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie';
 import {
+  MAX_SYNC_RETRIES,
   SYNC_QUEUE_CHANGED_EVENT,
   createSyncOperationId,
   type StorageAdapter,
@@ -134,7 +135,24 @@ export class DexieAdapter implements StorageAdapter {
       .where('idempotencyKey')
       .equals(item.idempotencyKey)
       .first();
-    if (existing) return existing;
+    if (existing) {
+      if (existing.status === 'failed' && existing.retryCount >= MAX_SYNC_RETRIES) {
+        const refreshed: QueueItem = {
+          ...item,
+          id: existing.id,
+          createdAt: new Date().toISOString(),
+          retryCount: 0,
+          status: 'pending',
+          lastError: undefined,
+          processingStartedAt: null,
+          failedAt: null
+        };
+        await this.db.syncQueue.put(refreshed);
+        notifyQueueChanged();
+        return refreshed;
+      }
+      return existing;
+    }
 
     const queueItem: QueueItem = {
       ...item,

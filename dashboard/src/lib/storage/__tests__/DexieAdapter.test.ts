@@ -103,4 +103,37 @@ describe('DexieAdapter', () => {
     expect(duplicate.eventTimestamp).toBe(operation.eventTimestamp);
     await expect(adapter.getQueue()).resolves.toHaveLength(1);
   });
+
+  it('overwrites a permanently failed item when re-enqueued with the same idempotency key', async () => {
+    const failedOp = await adapter.enqueue({
+      action: 'TIME_IN',
+      riderId: 'rider-1',
+      idempotencyKey: 'time-in:rider-1:2026-08-04',
+      eventTimestamp: '2026-08-04T08:00:00.000Z',
+      payload: { lat: 6.9, lng: 122.0 },
+      priority: 1
+    });
+
+    await adapter.updateQueueItem(failedOp.id, {
+      status: 'failed',
+      retryCount: 5,
+      lastError: 'OUTSIDE_HUB_GEOFENCE',
+      failedAt: '2026-08-04T08:01:00.000Z'
+    });
+
+    const retried = await adapter.enqueue({
+      action: 'TIME_IN',
+      riderId: 'rider-1',
+      idempotencyKey: 'time-in:rider-1:2026-08-04',
+      eventTimestamp: '2026-08-04T08:05:00.000Z',
+      payload: { lat: 6.9214, lng: 122.079 },
+      priority: 1
+    });
+
+    expect(retried.status).toBe('pending');
+    expect(retried.retryCount).toBe(0);
+    expect(retried.eventTimestamp).toBe('2026-08-04T08:05:00.000Z');
+    expect(retried.payload).toEqual({ lat: 6.9214, lng: 122.079 });
+    await expect(adapter.getQueue()).resolves.toHaveLength(1);
+  });
 });

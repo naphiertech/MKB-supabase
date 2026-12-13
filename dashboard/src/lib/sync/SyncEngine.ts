@@ -2,6 +2,7 @@ import { supabase } from '../supabaseClient';
 import { Capacitor } from '@capacitor/core';
 import { Network as CapNetwork } from '@capacitor/network';
 import {
+  MAX_SYNC_RETRIES,
   SYNC_QUEUE_CHANGED_EVENT,
   getStorageAdapter,
   type QueueItem,
@@ -10,7 +11,7 @@ import {
 import { patchCachedAttendanceState } from '../../services/riders/riderCacheService';
 import { notifySyncComplete } from '../nativeNotifications';
 
-export const MAX_SYNC_RETRIES = 5;
+export { MAX_SYNC_RETRIES };
 export const PROCESSING_LEASE_MS = 2 * 60 * 1000;
 
 export interface SyncIdentity {
@@ -190,6 +191,7 @@ export class SyncEngine {
   private readonly patchAttendanceCache: typeof patchCachedAttendanceState;
   private readonly statusListeners = new Set<(status: SyncQueueStatus) => void>();
   private syncing = false;
+  private resyncRequested = false;
   private retryTimer: ScheduleHandle | null = null;
   private initialized = false;
   private identity: SyncIdentity | null = null;
@@ -253,6 +255,7 @@ export class SyncEngine {
 
   public stop(): void {
     this.identity = null;
+    this.resyncRequested = false;
     if (this.retryTimer) {
       this.cancelScheduled(this.retryTimer);
       this.retryTimer = null;
@@ -320,9 +323,14 @@ export class SyncEngine {
 
   public async triggerSync(): Promise<void> {
     const runIdentity = this.identity;
-    if (!runIdentity || this.syncing) return;
+    if (!runIdentity) return;
+    if (this.syncing) {
+      this.resyncRequested = true;
+      return;
+    }
 
     this.syncing = true;
+    this.resyncRequested = false;
     await this.publishStatus();
     try {
       let queue = await this.storage.getQueue();
@@ -352,9 +360,9 @@ export class SyncEngine {
       let syncedCount = 0;
       for (const item of executableItems) {
         if (!this.isOnlineCheck() || this.identity?.riderId !== runIdentity.riderId) break;
-        const canContinue = await this.processItem(item, runIdentity);
-        if (!canContinue) break;
-        syncedCount++;
+        const outcome = await this.processItem(item, runIdentity);
+        if (outcome.synced) syncedCount++;
+        if (!outcome.continue) break;
       }
       if (syncedCount > 0) {
         void notifySyncComplete(syncedCount);
@@ -364,6 +372,10 @@ export class SyncEngine {
     } finally {
       this.syncing = false;
       await this.publishStatus();
+      if (this.resyncRequested && this.identity && this.isOnlineCheck()) {
+        this.resyncRequested = false;
+        await this.triggerSync();
+      }
     }
   }
 
@@ -442,10 +454,13 @@ export class SyncEngine {
     return kept;
   }
 
-  private async processItem(item: QueueItem, identity: SyncIdentity): Promise<boolean> {
+  private async processItem(
+    item: QueueItem,
+    identity: SyncIdentity
+  ): Promise<{ continue: boolean; synced: boolean }> {
     if (!['TIME_IN', 'TIME_OUT', 'LOCATION_PING'].includes(item.action)) {
       await this.markPermanentFailure(item, `Unknown sync action: ${item.action}`);
-      return true;
+      return { continue: true, synced: false };
     }
 
     await this.storage.updateQueueItem(item.id, {
@@ -470,12 +485,12 @@ export class SyncEngine {
       }
 
       await this.storage.dequeue(item.id);
-      return true;
+      return { continue: true, synced: true };
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       if (isPermanentSyncFailure(err)) {
         await this.markPermanentFailure(item, errorMessage);
-        return true;
+        return { continue: true, synced: false };
       }
 
       const nextRetryCount = item.retryCount + 1;
@@ -491,7 +506,7 @@ export class SyncEngine {
       if (!exhausted) {
         this.scheduleSync(Math.min(30000, Math.pow(2, nextRetryCount) * 1000));
       }
-      return exhausted;
+      return { continue: exhausted, synced: false };
     }
   }
 

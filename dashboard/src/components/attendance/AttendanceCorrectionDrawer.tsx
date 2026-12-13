@@ -671,6 +671,3 @@ export function AttendanceCorrectionDrawer({
     </RightDrawer>
   );
 }
-
-// Backward compatibility alias
-export const AttendanceCorrectionModal = AttendanceCorrectionDrawer;

@@ -193,29 +193,34 @@ function legacySummary(record: PayrollSnapshotRecordLike): OperationalParcelSumm
   };
 }
 
-export async function getPayrollDeliveryData(record: PayrollSnapshotRecordLike): Promise<PayrollDeliveryData> {
-  const calculationVersion = Number(record.calculation_version ?? 1);
-  const isLegacy = calculationVersion === 1;
-  const isWorking = record.status === PayrollStatus.DRAFT || record.status === PayrollStatus.REJECTED;
+export function sanitizePostgrestSearch(raw: string): string {
+  return raw.trim().replace(/[,()"\\*%]/g, '');
+}
 
-  if (isLegacy && !isWorking) {
-    return { lines: [], summary: legacySummary(record), source: 'legacy', calculationVersion };
-  }
+const DELIVERY_LINE_SELECT =
+  'id, payroll_record_id, rider_id, date, standard_delivered, heavy_delivered, failed, returned, applied_standard_rate, applied_heavy_rate, standard_earnings, heavy_earnings, gross_delivery_pay, rate_configuration_id, calculation_version';
 
-  if (isWorking) {
-    const lines = await getParcelLogs(record.rider_id, record.cutoff_start, record.cutoff_end);
-    lines.forEach(validatePayrollDeliveryLine);
-    return { lines, summary: summarizeOperationalParcels(lines), source: 'live', calculationVersion: 2 };
-  }
-
-  const { data, error } = await supabase
-    .from('payroll_delivery_lines')
-    .select('id, payroll_record_id, rider_id, date, standard_delivered, heavy_delivered, failed, returned, applied_standard_rate, applied_heavy_rate, standard_earnings, heavy_earnings, gross_delivery_pay, rate_configuration_id, calculation_version')
-    .eq('payroll_record_id', record.id)
-    .order('date', { ascending: true });
-
-  if (error) throw error;
-  const lines: ParcelLog[] = (data ?? []).map(row => ({
+function buildSnapshotPayrollDeliveryData(
+  record: PayrollSnapshotRecordLike,
+  rows: Array<{
+    id: string;
+    rider_id: string;
+    date: string;
+    standard_delivered: number;
+    heavy_delivered: number;
+    failed: number;
+    returned: number;
+    applied_standard_rate: number | null;
+    applied_heavy_rate: number | null;
+    standard_earnings: number;
+    heavy_earnings: number;
+    gross_delivery_pay: number;
+    rate_configuration_id: string | null;
+    calculation_version: number;
+  }>,
+  calculationVersion: number,
+): PayrollDeliveryData {
+  const lines: ParcelLog[] = rows.map(row => ({
     id: row.id,
     riderId: row.rider_id,
     date: row.date,
@@ -244,6 +249,89 @@ export async function getPayrollDeliveryData(record: PayrollSnapshotRecordLike):
   return { lines, summary: summarizeOperationalParcels(lines), source: 'snapshot', calculationVersion };
 }
 
+export async function getPayrollDeliveryData(record: PayrollSnapshotRecordLike): Promise<PayrollDeliveryData> {
+  const calculationVersion = Number(record.calculation_version ?? 1);
+  const isLegacy = calculationVersion === 1;
+  const isWorking = record.status === PayrollStatus.DRAFT || record.status === PayrollStatus.REJECTED;
+
+  if (isLegacy && !isWorking) {
+    return { lines: [], summary: legacySummary(record), source: 'legacy', calculationVersion };
+  }
+
+  if (isWorking) {
+    const lines = await getParcelLogs(record.rider_id, record.cutoff_start, record.cutoff_end);
+    lines.forEach(validatePayrollDeliveryLine);
+    return { lines, summary: summarizeOperationalParcels(lines), source: 'live', calculationVersion: 2 };
+  }
+
+  const { data, error } = await supabase
+    .from('payroll_delivery_lines')
+    .select(DELIVERY_LINE_SELECT)
+    .eq('payroll_record_id', record.id)
+    .order('date', { ascending: true });
+
+  if (error) throw error;
+  return buildSnapshotPayrollDeliveryData(record, data ?? [], calculationVersion);
+}
+
+export async function getPayrollDeliveryDataBatch(
+  records: PayrollSnapshotRecordLike[],
+): Promise<Map<string, PayrollDeliveryData>> {
+  const results = new Map<string, PayrollDeliveryData>();
+  const snapshotRecords: PayrollSnapshotRecordLike[] = [];
+  const workingRecords: PayrollSnapshotRecordLike[] = [];
+
+  for (const record of records) {
+    const calculationVersion = Number(record.calculation_version ?? 1);
+    const isLegacy = calculationVersion === 1;
+    const isWorking = record.status === PayrollStatus.DRAFT || record.status === PayrollStatus.REJECTED;
+
+    if (isLegacy && !isWorking) {
+      results.set(record.id, { lines: [], summary: legacySummary(record), source: 'legacy', calculationVersion });
+    } else if (isWorking) {
+      workingRecords.push(record);
+    } else {
+      snapshotRecords.push(record);
+    }
+  }
+
+  if (snapshotRecords.length > 0) {
+    const snapshotIds = snapshotRecords.map(r => r.id);
+    const { data, error } = await supabase
+      .from('payroll_delivery_lines')
+      .select(DELIVERY_LINE_SELECT)
+      .in('payroll_record_id', snapshotIds)
+      .order('date', { ascending: true });
+
+    if (error) throw error;
+
+    const linesByRecordId = new Map<string, NonNullable<typeof data>>();
+    for (const row of data ?? []) {
+      const bucket = linesByRecordId.get(row.payroll_record_id) ?? [];
+      bucket.push(row);
+      linesByRecordId.set(row.payroll_record_id, bucket);
+    }
+
+    for (const record of snapshotRecords) {
+      const calculationVersion = Number(record.calculation_version ?? 1);
+      results.set(
+        record.id,
+        buildSnapshotPayrollDeliveryData(record, linesByRecordId.get(record.id) ?? [], calculationVersion),
+      );
+    }
+  }
+
+  if (workingRecords.length > 0) {
+    await Promise.all(
+      workingRecords.map(async (record) => {
+        results.set(record.id, await getPayrollDeliveryData(record));
+      }),
+    );
+  }
+
+  return results;
+}
+
 // Triggers server-authoritative recalculation of a Draft or Rejected payroll record.
 export const refreshDraftPayrollRecord = async (
   payrollRecordId: string
@@ -268,36 +356,6 @@ export const refreshDraftPayrollForRiderCutoff = async (
   });
   if (error) throw error;
   return data as { success: boolean; status?: string; skipped?: boolean; reason?: string };
-};
-
-// Upsert a single day parcel entry
-// Updates if exists, inserts if not
-export const upsertParcelLog = async (
-  riderId: string,
-  date: string,
-  parcels: number,
-  _rate: number,
-  _createdBy: string
-): Promise<void> => {
-  const { error } = await supabase.rpc('save_daily_parcel_entries', {
-    p_entries: [
-      {
-        riderId,
-        date,
-        parcels,
-        reason: 'Direct parcel log update',
-      },
-    ],
-  });
-
-  if (error) throw error;
-
-  try {
-    const { cutoffFrom, cutoffTo } = getCutoffRangeForDate(date);
-    await refreshDraftPayrollForRiderCutoff(riderId, cutoffFrom, cutoffTo);
-  } catch (syncErr) {
-    console.warn('Post-upsert log payroll sync warning:', syncErr);
-  }
 };
 
 // Compute summary from logs
@@ -453,7 +511,7 @@ export const initializeCutoffPayrollForFleet = async (
 
   const { data: insertedRecords, error: insertErr } = await supabase
     .from('payroll_records')
-    .upsert(newRecords, { onConflict: 'rider_id,cutoff_start' })
+    .upsert(newRecords, { onConflict: 'rider_id,cutoff_start', ignoreDuplicates: true })
     .select('id');
 
   if (insertErr) throw insertErr;
@@ -466,7 +524,7 @@ export const initializeCutoffPayrollForFleet = async (
   }
 
   return {
-    initializedCount: missingRiders.length,
+    initializedCount: insertedRecords?.length ?? 0,
     totalRiders: riders.length
   };
 };
@@ -759,27 +817,29 @@ export const getPaginatedPayrollRecords = async (params: PaginatedPayrollParams)
 
   // 4. Search by Rider Name or MKB ID or Zone Name
   if (search && search.trim() !== '') {
-    const s = search.trim();
-    let matchingZoneIds: string[] = [];
-    try {
-      const { data: zonesData } = await supabase
-        .from('zones')
-        .select('id')
-        .ilike('name', `%${s}%`);
-      if (zonesData && zonesData.length > 0) {
-        matchingZoneIds = zonesData.map(z => z.id);
+    const s = sanitizePostgrestSearch(search);
+    if (s !== '') {
+      let matchingZoneIds: string[] = [];
+      try {
+        const { data: zonesData } = await supabase
+          .from('zones')
+          .select('id')
+          .ilike('name', `%${s}%`);
+        if (zonesData && zonesData.length > 0) {
+          matchingZoneIds = zonesData.map(z => z.id);
+        }
+      } catch (e) {
+        console.error('Failed to lookup matching zones:', e);
       }
-    } catch (e) {
-      console.error('Failed to lookup matching zones:', e);
-    }
 
-    let orCondition = `name.ilike.%${s}%,mkb_id.ilike.%${s}%`;
-    if (matchingZoneIds.length > 0) {
-      const zoneInString = matchingZoneIds.map(id => `"${id}"`).join(',');
-      orCondition += `,zone_id.in.(${zoneInString})`;
+      let orCondition = `name.ilike.%${s}%,mkb_id.ilike.%${s}%`;
+      if (matchingZoneIds.length > 0) {
+        const zoneInString = matchingZoneIds.map(id => `"${id}"`).join(',');
+        orCondition += `,zone_id.in.(${zoneInString})`;
+      }
+
+      query = query.or(orCondition, { foreignTable: 'riders' });
     }
-    
-    query = query.or(orCondition, { foreignTable: 'riders' });
   }
 
   // 5. Sorting
@@ -929,9 +989,9 @@ export const getRiderPayrollMetrics = async (
 
   if (attError) throw attError;
 
-  // Query violations for this rider in the cutoff range
-  const startIso = `${cutoffFrom}T00:00:00.000Z`;
-  const endIso = `${cutoffTo}T23:59:59.999Z`;
+  // Query violations for this rider in the Asia/Manila cutoff window
+  const startIso = `${cutoffFrom}T00:00:00+08:00`;
+  const endIso = `${cutoffTo}T23:59:59.999+08:00`;
   const { data: violations, error: violError } = await supabase
     .from('violations')
     .select('created_at, type, zone_name')
@@ -1103,17 +1163,18 @@ export const bulkSubmitPayrollForApproval = async (
   recordIds: string[],
   userId: string
 ): Promise<void> => {
-  if (recordIds.length === 0) return;
+  const uniqueIds = Array.from(new Set(recordIds));
+  if (uniqueIds.length === 0) return;
 
   // 1. Fetch current status of records to validate they are editable (draft or rejected)
   const { data: records, error: fetchError } = await supabase
     .from('payroll_records')
     .select('id, rider_id, status, cutoff_start, cutoff_end, total_parcels, standard_parcels, heavy_parcels, standard_earnings, heavy_earnings, gross_pay, rate_configuration_id, calculation_version, snapshot_finalized_at, riders(name)')
-    .in('id', recordIds);
+    .in('id', uniqueIds);
 
   if (fetchError) throw fetchError;
-  if (!records || records.length === 0) {
-    throw new Error('No payroll records found for the selected IDs.');
+  if (!records || records.length !== uniqueIds.length) {
+    throw new Error('Some selected payroll records could not be found or accessed.');
   }
 
   // 2. Validate status to prevent resubmission
@@ -1124,9 +1185,9 @@ export const bulkSubmitPayrollForApproval = async (
     throw new Error('Some selected records are already submitted, approved, or paid.');
   }
 
-  await Promise.all(records.map(record => getPayrollDeliveryData(record)));
+  await getPayrollDeliveryDataBatch(records);
 
-  // 3. Perform bulk update
+  // 3. Perform bulk update guarded by editable status
   const { error: updateError } = await supabase
     .from('payroll_records')
     .update({
@@ -1135,7 +1196,8 @@ export const bulkSubmitPayrollForApproval = async (
       submitted_at: new Date().toISOString(),
       updated_at: new Date().toISOString()
     })
-    .in('id', recordIds);
+    .in('id', uniqueIds)
+    .in('status', [PayrollStatus.DRAFT, PayrollStatus.REJECTED]);
 
   if (updateError) throw updateError;
 
@@ -1194,48 +1256,6 @@ export const getParcelLogsDetails = async (
   return data || [];
 };
 
-// Bulk upsert daily parcel logs for multiple riders
-export const bulkUpsertParcelLogs = async (
-  logs: {
-    rider_id: string;
-    date: string;
-    parcels: number;
-    rate?: number;
-    daily_gross?: number;
-    created_by?: string;
-    reason?: string;
-  }[]
-): Promise<void> => {
-  const rpcPayloads = logs.map(log => ({
-    riderId: log.rider_id,
-    date: log.date,
-    parcels: log.parcels,
-    reason: log.reason || 'Bulk parcel upload import',
-  }));
-
-  const { error } = await supabase.rpc('save_daily_parcel_entries', {
-    p_entries: rpcPayloads,
-  });
-
-  if (error) throw error;
-
-  try {
-    const riderCutoffKeys = new Set<string>();
-    for (const log of logs) {
-      if (log.rider_id && log.date) {
-        const { cutoffFrom, cutoffTo } = getCutoffRangeForDate(log.date);
-        riderCutoffKeys.add(`${log.rider_id}|${cutoffFrom}|${cutoffTo}`);
-      }
-    }
-    for (const key of riderCutoffKeys) {
-      const [rId, cFrom, cTo] = key.split('|');
-      await refreshDraftPayrollForRiderCutoff(rId, cFrom, cTo);
-    }
-  } catch (syncErr) {
-    console.warn('Post-bulk upsert log payroll sync warning:', syncErr);
-  }
-};
-
 export interface ArchivedPayrollCutoff {
   cutoffStart: string;
   cutoffEnd: string;
@@ -1248,26 +1268,41 @@ export interface ArchivedPayrollCutoff {
 export const getArchivedPayrollCutoffsSummary = async (
   hubId?: string | null
 ): Promise<ArchivedPayrollCutoff[]> => {
-  let query = supabase
-    .from('payroll_records')
-    .select(`
-      id,
-      cutoff_start,
-      cutoff_end,
-      gross_pay,
-      status,
-      rider_id,
-      riders!inner(id, hub_id, zone_id)
-    `)
-    .order('cutoff_start', { ascending: false });
+  const CHUNK_SIZE = 1000;
+  const allRows: any[] = [];
+  let from = 0;
+  let hasMore = true;
 
-  if (hubId) {
-    query = query.eq('riders.hub_id', hubId);
+  while (hasMore) {
+    let query = supabase
+      .from('payroll_records')
+      .select(`
+        id,
+        cutoff_start,
+        cutoff_end,
+        gross_pay,
+        status,
+        rider_id,
+        riders!inner(id, hub_id, zone_id)
+      `)
+      .order('cutoff_start', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, from + CHUNK_SIZE - 1);
+
+    if (hubId) {
+      query = query.eq('riders.hub_id', hubId);
+    }
+
+    const { data, error } = await query;
+    if (error) throw error;
+    if (!data || data.length === 0) break;
+
+    allRows.push(...data);
+    hasMore = data.length === CHUNK_SIZE;
+    from += CHUNK_SIZE;
   }
 
-  const { data, error } = await query;
-  if (error) throw error;
-  if (!data || data.length === 0) return [];
+  if (allRows.length === 0) return [];
 
   const groups = new Map<string, {
     cutoffStart: string;
@@ -1277,7 +1312,7 @@ export const getArchivedPayrollCutoffsSummary = async (
     statuses: string[];
   }>();
 
-  for (const row of data as any[]) {
+  for (const row of allRows) {
     const key = `${row.cutoff_start}_${row.cutoff_end}`;
     let group = groups.get(key);
     if (!group) {

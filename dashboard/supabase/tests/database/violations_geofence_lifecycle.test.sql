@@ -8,12 +8,12 @@ select plan(27);
 
 select is(
   (select count(*)::integer from pg_policies where schemaname = 'public' and tablename = 'violations'),
-  5,
-  'violations has its supported access policies plus the restrictive hub guard'
+  9,
+  'violations has its supported access policies plus the restrictive hub and module guards'
 );
 select is(
   (select count(*)::integer from pg_policies where schemaname = 'public' and tablename = 'violations' and roles = array['authenticated']::name[]),
-  5,
+  9,
   'all violations policies target authenticated users explicitly'
 );
 select is(has_table_privilege('anon', 'public.violations', 'select'), false, 'anon has no violations table access');

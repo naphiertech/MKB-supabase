@@ -6,7 +6,7 @@ select pg_advisory_xact_lock(hashtext('attendance_policy_integrity_test'));
 select no_plan();
 
 select ok(
-  to_regprocedure('public.schedule_attendance_policy(time,date,text)') is not null,
+  to_regprocedure('public.schedule_attendance_policy(time,date,text,time,time,time,time)') is not null,
   'atomic attendance-policy scheduling RPC exists'
 );
 select ok(
@@ -14,7 +14,7 @@ select ok(
   'atomic attendance-policy cancellation RPC exists'
 );
 select ok(
-  has_function_privilege('authenticated', 'public.schedule_attendance_policy(time,date,text)', 'EXECUTE'),
+  has_function_privilege('authenticated', 'public.schedule_attendance_policy(time,date,text,time,time,time,time)', 'EXECUTE'),
   'authenticated callers may execute scheduling RPC'
 );
 select ok(
@@ -22,7 +22,7 @@ select ok(
   'authenticated callers may execute cancellation RPC'
 );
 select ok(
-  not has_function_privilege('anon', 'public.schedule_attendance_policy(time,date,text)', 'EXECUTE'),
+  not has_function_privilege('anon', 'public.schedule_attendance_policy(time,date,text,time,time,time,time)', 'EXECUTE'),
   'anonymous callers cannot execute scheduling RPC'
 );
 select ok(

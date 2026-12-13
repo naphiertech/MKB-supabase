@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core';
 import {
   startForegroundDutyTracking,
   stopForegroundDutyTracking,
+  syncForegroundTrackingAuthToken,
   isForegroundDutyTracking,
   subscribeToForegroundLocation,
 } from './foregroundTracking';
@@ -11,6 +12,7 @@ const { mockPlugin } = vi.hoisted(() => ({
   mockPlugin: {
     startTracking: vi.fn(),
     stopTracking: vi.fn(),
+    updateAuthToken: vi.fn(),
     isTracking: vi.fn(),
     addListener: vi.fn(),
   },
@@ -48,6 +50,7 @@ describe('foregroundTracking', () => {
     it('gracefully no-ops without calling native plugin', async () => {
       expect(await startForegroundDutyTracking({ riderId: 'r-1' })).toBe(false);
       expect(await stopForegroundDutyTracking()).toBe(false);
+      expect(await syncForegroundTrackingAuthToken('fresh-token')).toBe(false);
       expect(await isForegroundDutyTracking()).toBe(false);
 
       const cleanup = await subscribeToForegroundLocation(() => undefined);
@@ -64,6 +67,7 @@ describe('foregroundTracking', () => {
       vi.mocked(Capacitor.getPlatform).mockReturnValue('android');
       mockPlugin.startTracking.mockResolvedValue({ status: 'started' });
       mockPlugin.stopTracking.mockResolvedValue({ status: 'stopped' });
+      mockPlugin.updateAuthToken.mockResolvedValue({ status: 'updated' });
       mockPlugin.isTracking.mockResolvedValue({ active: true });
     });
 
@@ -86,6 +90,12 @@ describe('foregroundTracking', () => {
       const ok = await stopForegroundDutyTracking();
       expect(ok).toBe(true);
       expect(mockPlugin.stopTracking).toHaveBeenCalled();
+    });
+
+    it('pushes refreshed auth tokens to the foreground service', async () => {
+      const ok = await syncForegroundTrackingAuthToken('refreshed-jwt');
+      expect(ok).toBe(true);
+      expect(mockPlugin.updateAuthToken).toHaveBeenCalledWith({ authToken: 'refreshed-jwt' });
     });
 
     it('checks active tracking status', async () => {

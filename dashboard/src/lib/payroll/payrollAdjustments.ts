@@ -266,9 +266,11 @@ export interface PayrollWorksheetView {
 
 export function categorizeDeductionCode(code: string): DeductionCategory {
   const normalized = code.toLowerCase();
+  if (normalized.includes('remittance') || normalized.includes('shortage') || normalized.includes('penalty')) {
+    return 'penalty';
+  }
   if (normalized.includes('late') || normalized.includes('absent')) return 'attendance';
   if (normalized.includes('uniform') || normalized.includes('advance')) return 'obligation';
-  if (normalized.includes('shortage') || normalized.includes('penalty')) return 'penalty';
   return 'other';
 }
 

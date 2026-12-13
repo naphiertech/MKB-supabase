@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
   onAuthStateChange: vi.fn(),
   rpc: vi.fn(),
-  signInWithOAuth: vi.fn(),
   signInWithPassword: vi.fn(),
   signOut: vi.fn(),
 }));
@@ -20,7 +19,6 @@ vi.mock('../lib/supabaseClient', () => ({
     auth: {
       getSession: mocks.getSession,
       onAuthStateChange: mocks.onAuthStateChange,
-      signInWithOAuth: mocks.signInWithOAuth,
       signInWithPassword: mocks.signInWithPassword,
       signOut: mocks.signOut,
     },
@@ -87,7 +85,6 @@ describe('authenticated session reconciliation lifecycle', () => {
     mocks.from.mockReturnValue(query);
     mocks.getSession.mockResolvedValue({ data: { session: authSession(storedSession.email) } });
     mocks.rpc.mockResolvedValue({ data: null, error: null });
-    mocks.signInWithOAuth.mockResolvedValue({ error: null });
     mocks.signOut.mockResolvedValue({ error: null });
     mocks.onAuthStateChange.mockImplementation((callback) => {
       mocks.authCallbacks.push(callback);
@@ -119,7 +116,7 @@ describe('authenticated session reconciliation lifecycle', () => {
       root.render(<><Probe label="one" /><Probe label="two" /></>);
       await flushAsyncWork();
     });
-    expect(mocks.authCallbacks).toHaveLength(2);
+    expect(mocks.authCallbacks).toHaveLength(1);
 
     mocks.from.mockClear();
     const rendersAfterMount = renders;
@@ -155,38 +152,6 @@ describe('authenticated session reconciliation lifecycle', () => {
     expect(isProfileLoginBlocked({ role: 'rider', status: 'suspended', employment_status: 'active' })).toBe(false);
     expect(isProfileLoginBlocked({ role: 'rider', status: 'suspended', employment_status: 'archived' })).toBe(true);
     expect(isProfileLoginBlocked({ role: 'payroll', status: 'suspended', employment_status: 'active' })).toBe(true);
-  });
-
-  it('initiates Google OAuth sign in with correct parameters', async () => {
-    const { useAuth } = await import('./useAuth');
-    let authHook: ReturnType<typeof useAuth> | undefined;
-    function Probe() {
-      authHook = useAuth();
-      return null;
-    }
-
-    await act(async () => {
-      root.render(<Probe />);
-      await flushAsyncWork();
-    });
-
-    await act(async () => {
-      const res = await authHook?.signInWithGoogle();
-      expect(res).toEqual({ ok: true });
-    });
-
-    expect(mocks.signInWithOAuth).toHaveBeenCalledWith(
-      expect.objectContaining({
-        provider: 'google',
-        options: expect.objectContaining({
-          redirectTo: expect.any(String),
-          queryParams: {
-            access_type: 'offline',
-            prompt: 'consent',
-          },
-        }),
-      })
-    );
   });
 
   it('blocks unregistered Google OAuth logins, logs unauthorized attempt, and calls signOut', async () => {
@@ -303,5 +268,98 @@ describe('authenticated session reconciliation lifecycle', () => {
     // Should emit_once for the login, not 6 duplicate references causing UI blinks
     expect(emittedSessions).toHaveLength(1);
     expect(query.single).toHaveBeenCalledTimes(1);
+  });
+
+  it('ejects an active staff session when token reconciliation sees an archived or suspended profile', async () => {
+    const { useAuth } = await import('./useAuth');
+    let latestSession: unknown = 'init';
+    function Probe() {
+      const { session } = useAuth();
+      latestSession = session;
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Probe />);
+      await flushAsyncWork();
+    });
+
+    const query = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      single: vi.fn().mockResolvedValue({
+        data: { ...profile, status: 'suspended', employment_status: 'active' },
+        error: null,
+      }),
+    };
+    mocks.from.mockReturnValue(query);
+
+    await act(async () => {
+      await Promise.all(mocks.authCallbacks.map((cb) => cb('TOKEN_REFRESHED', authSession(storedSession.email))));
+      await flushAsyncWork();
+    });
+
+    expect(mocks.signOut).toHaveBeenCalled();
+    expect(latestSession).toBeNull();
+    expect(localStorage.getItem('attenrider.session.v1')).toBeNull();
+  });
+
+  it('fails closed on startup when rider device validation RPC errors and clears rider cache on SIGNED_OUT', async () => {
+    const riderSession = {
+      id: 'rider-user-1',
+      email: 'rider@mkb.ph',
+      fullName: 'Rider One',
+      role: 'rider',
+      riderId: 'rider-1',
+      accountStatus: 'active',
+      employmentStatus: 'active',
+      hubAccessScope: 'assigned',
+    };
+    localStorage.setItem('attenrider.session.v1', JSON.stringify(riderSession));
+    mocks.getSession.mockResolvedValue({ data: { session: { user: { id: 'rider-user-1', email: 'rider@mkb.ph' } } } });
+    const query = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      single: vi.fn().mockResolvedValue({
+        data: {
+          full_name: 'Rider One',
+          role: 'rider',
+          status: 'active',
+          rider_id: 'rider-1',
+          employment_status: 'active',
+          hub_access_scope: 'assigned',
+        },
+        error: null,
+      }),
+    };
+    mocks.from.mockReturnValue(query);
+    mocks.rpc.mockResolvedValue({ data: null, error: { message: 'RPC timeout' } });
+
+    const { getDeviceIdentifier } = await import('../lib/deviceFingerprint');
+    vi.mocked(getDeviceIdentifier).mockResolvedValue({
+      deviceUuid: 'dev-1',
+      fingerprintHash: 'fp-1',
+      deviceName: 'Pixel',
+      platform: 'android',
+      userAgent: 'UA',
+    } as never);
+    const { clearRiderSensitiveCache } = await import('../services/riders/riderCacheService');
+
+    const { useAuth } = await import('./useAuth');
+    let latestSession: unknown = 'init';
+    function Probe() {
+      const { session } = useAuth();
+      latestSession = session;
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Probe />);
+      await flushAsyncWork();
+    });
+
+    expect(mocks.signOut).toHaveBeenCalled();
+    expect(latestSession).toBeNull();
+    expect(clearRiderSensitiveCache).toHaveBeenCalledWith('rider-user-1', 'rider-1');
   });
 });

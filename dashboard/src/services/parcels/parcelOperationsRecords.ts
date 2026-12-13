@@ -1,6 +1,7 @@
 import { supabase } from '../../lib/supabaseClient';
 import { getRiderWorkforceDirectory } from '../workforce/workforceDirectoryService';
 import { resolveAttendanceSummaryFacts } from '../../lib/attendance/attendanceSummaryPolicy';
+import { sanitizePostgrestSearch } from '../parcelService';
 import { logActivity } from '../../lib/apiService';
 import { getLocalDateString } from '../attendance/attendanceService';
 import { refreshDraftPayrollForRiderCutoff, getCutoffRangeForDate } from '../parcelService';
@@ -590,6 +591,12 @@ export async function getParcelHistory(filters: ParcelHistoryFilter): Promise<{
   if (filters.zoneId && filters.zoneId !== 'all') {
     query = query.eq('riders.zone_id', filters.zoneId);
   }
+  if (filters.search && filters.search.trim() !== '') {
+    const s = sanitizePostgrestSearch(filters.search);
+    if (s !== '') {
+      query = query.or(`name.ilike.%${s}%,mkb_id.ilike.%${s}%`, { foreignTable: 'riders' });
+    }
+  }
 
   query = query.order('date', { ascending: false }).order('created_at', { ascending: false });
   query = query.range(fromIndex, toIndex);
@@ -636,7 +643,7 @@ export async function getParcelHistory(filters: ParcelHistoryFilter): Promise<{
     }
   }
 
-  let mapped: ParcelHistoryItem[] = rawRows.map(row => {
+  const mapped: ParcelHistoryItem[] = rawRows.map(row => {
     const rider = Array.isArray(row.riders) ? row.riders[0] : row.riders;
     const zoneObj = (Array.isArray(rider?.zones) ? rider?.zones[0] : rider?.zones) as { name: string } | null;
     const att = attLogs.find(a => a.rider_id === row.rider_id && a.date === row.date);
@@ -703,13 +710,8 @@ export async function getParcelHistory(filters: ParcelHistoryFilter): Promise<{
     };
   });
 
-  if (filters.search) {
-    const q = filters.search.toLowerCase();
-    mapped = mapped.filter(m => m.riderName.toLowerCase().includes(q) || m.riderMkbId.toLowerCase().includes(q));
-  }
-
   return {
     data: mapped,
-    totalCount: count || mapped.length,
+    totalCount: count ?? mapped.length,
   };
 }

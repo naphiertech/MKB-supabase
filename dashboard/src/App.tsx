@@ -35,6 +35,18 @@ import {
   resolveSafePage,
 } from './lib/users/modulePermissions';
 
+const VALID_RIDER_PAGES = new Set<RiderPageKey>([
+  'dashboard',
+  'attendance',
+  'schedule',
+  'leave_absence',
+  'monitoring',
+  'parcels',
+  'payouts',
+  'profile',
+  'notifications',
+]);
+
 const pageVariants = PAGE_TRANSITION_VARIANTS;
 const RiderAttendance = lazy(() => import('./pages/RiderAttendance').then((module) => ({ default: module.RiderAttendance })));
 const RiderMonitoring = lazy(() => import('./pages/RiderMonitoring').then((module) => ({ default: module.RiderMonitoring })));
@@ -135,7 +147,7 @@ export function App() {
   const getInitialRiderPage = (): RiderPageKey => {
     if (typeof window !== 'undefined') {
       const hash = window.location.hash.replace('#/', '').replace('#', '');
-      if (hash) {
+      if (hash && VALID_RIDER_PAGES.has(hash as RiderPageKey)) {
         return hash as RiderPageKey;
       }
     }
@@ -239,6 +251,7 @@ export function App() {
   }, [evaluateDeviceSecurity]);
 
   useEffect(() => {
+    let active = true;
     let cleanup: (() => void) | undefined;
     void subscribeToMockLocationAlert((event) => {
       void triggerErrorHaptic();
@@ -248,10 +261,15 @@ export function App() {
         tone: 'error',
       });
     }).then((unsub) => {
-      if (unsub) cleanup = unsub;
+      if (!unsub) return;
+      if (active) cleanup = unsub;
+      else unsub();
     });
 
-    return () => cleanup?.();
+    return () => {
+      active = false;
+      cleanup?.();
+    };
   }, []);
 
   const { riders: allRiders, zones: allZones } = useRiderZone();
@@ -265,11 +283,19 @@ export function App() {
 
   const refreshMfaGate = useCallback(async ({ blocking = false }: { blocking?: boolean } = {}) => {
     const sessionId = session?.id ?? null;
+    const isRider = session?.role === 'rider';
     const requestId = ++latestMfaRequest.current;
-    if (!sessionId || isPasswordRecovery || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    if (!sessionId || isPasswordRecovery) {
       setMfaRequired(false);
       setMfaChecking(false);
       setMfaError(null);
+      setMfaSettledSessionId(sessionId);
+      return;
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setMfaRequired(false);
+      setMfaChecking(false);
+      setMfaError(isRider ? null : 'Internet connection required to verify account security.');
       setMfaSettledSessionId(sessionId);
       return;
     }
@@ -289,7 +315,7 @@ export function App() {
         setMfaChecking(false);
       }
     }
-  }, [isPasswordRecovery, session?.id]);
+  }, [isPasswordRecovery, session?.id, session?.role]);
 
   useEffect(() => {
     if (!isAuthReady) return;
@@ -357,30 +383,41 @@ export function App() {
     };
   }, [isPasswordRecovery, session?.id, signOutLocally]);
 
+  const mobileNavOpenRef = useRef(mobileNavOpen);
+  mobileNavOpenRef.current = mobileNavOpen;
+  const helpOpenRef = useRef(helpOpen);
+  helpOpenRef.current = helpOpen;
+
   // Initialize native shell (hardware back button, status bar, splash screen, notifications) when running in Capacitor
   useEffect(() => {
+    let active = true;
     let cleanup: (() => void) | undefined;
     void initNativeNotifications();
     void initializeNativeShell({
       onHardwareBack: () => {
         // If mobile navigation drawer is open, close it first
-        if (mobileNavOpen) {
+        if (mobileNavOpenRef.current) {
           setMobileNavOpen(false);
           return true;
         }
         // If help modal is open, close it
-        if (helpOpen) {
+        if (helpOpenRef.current) {
           setHelpOpen(false);
           return true;
         }
         return false;
       },
     }).then((c) => {
-      cleanup = c;
+      if (!c) return;
+      if (active) cleanup = c;
+      else c();
     });
 
-    return () => cleanup?.();
-  }, [helpOpen, mobileNavOpen]);
+    return () => {
+      active = false;
+      cleanup?.();
+    };
+  }, []);
 
   // Attach passive listeners, then activate replay only after rider identity is verified.
   useEffect(() => {

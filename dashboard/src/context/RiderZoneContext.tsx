@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { getAllRiders } from '../services/monitoring/monitoringService';
 import { getZones } from '../services/geofencing/geofenceService';
 import type { Rider, Zone } from '../services/types';
@@ -21,18 +21,25 @@ export const RiderZoneProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [riders, setRiders] = useState<Rider[]>([]);
   const [zones, setZones] = useState<Zone[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const latestRequestRef = useRef(0);
 
   const fetchData = useCallback(async () => {
     if (!sessionId || !hubReady) return;
+    const requestId = ++latestRequestRef.current;
     setIsLoading(true);
     try {
       const [rData, zData] = await Promise.all([getAllRiders({ scope: 'active' }), getZones()]);
+      if (requestId !== latestRequestRef.current) return;
       setRiders(rData);
       setZones(zData);
     } catch (err) {
-      console.error('[RiderZoneContext] Error fetching riders and zones:', err);
+      if (requestId === latestRequestRef.current) {
+        console.error('[RiderZoneContext] Error fetching riders and zones:', err);
+      }
     } finally {
-      setIsLoading(false);
+      if (requestId === latestRequestRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [hubReady, sessionId]);
 
@@ -40,8 +47,10 @@ export const RiderZoneProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (sessionId && hubReady) {
       fetchData();
     } else {
+      latestRequestRef.current += 1;
       setRiders([]);
       setZones([]);
+      setIsLoading(false);
     }
   }, [sessionId, hubReady, workspaceKey, fetchData]);
 

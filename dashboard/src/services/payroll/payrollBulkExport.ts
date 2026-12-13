@@ -1,4 +1,4 @@
-import { getPayrollDeliveryData, type PayrollSnapshotRecordLike } from '../parcelService';
+import { getPayrollDeliveryDataBatch, type PayrollSnapshotRecordLike } from '../parcelService';
 import type { CutoffSummaryRow } from '../../lib/exports/payrollExport';
 
 export interface BulkExportPayrollRecord extends PayrollSnapshotRecordLike {
@@ -10,8 +10,11 @@ export async function buildBulkPayrollExportRows(
   selectedRecordIds: ReadonlySet<string>
 ): Promise<CutoffSummaryRow[]> {
   const selected = records.filter((record) => selectedRecordIds.has(record.id));
-  return Promise.all(selected.map(async (record) => {
-    const delivery = await getPayrollDeliveryData(record);
+  if (selected.length === 0) return [];
+
+  const deliveryMap = await getPayrollDeliveryDataBatch(selected);
+  return selected.map((record) => {
+    const delivery = deliveryMap.get(record.id)!;
     return {
       riderName: record.riders?.name ?? 'Unknown Rider',
       zone: record.riders?.zones?.name ?? 'Unassigned',
@@ -25,5 +28,5 @@ export async function buildBulkPayrollExportRows(
       grossPay: delivery.summary.grossDeliveryPay,
       calculationVersion: delivery.calculationVersion,
     };
-  }));
+  });
 }

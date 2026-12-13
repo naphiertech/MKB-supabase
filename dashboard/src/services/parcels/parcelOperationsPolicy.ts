@@ -31,7 +31,7 @@ export function validateParcelCount(value: number, label: string): void {
 
 export function validateParcelWorkDate(date: string, today = getLocalDateString()): void {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Select a valid work date.');
-  const parsed = new Date(`${date}T00:00:00`);
+  const parsed = new Date(`${date}T00:00:00+08:00`);
   if (Number.isNaN(parsed.getTime()) || getLocalDateString(parsed) !== date || date > today) {
     throw new Error('Select a valid work date that is not in the future.');
   }

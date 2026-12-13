@@ -68,6 +68,13 @@ describe('shared export formatting', () => {
       ['value', 'A,B', 'He said "Hi"', 'line 1\nline 2', null],
     ])).toBe('\uFEFFPlain,Comma,Quote,Newline,Null\r\nvalue,"A,B","He said ""Hi""","line 1\nline 2",');
   });
+
+  it('neutralizes CSV formula injection payloads while keeping plain negative numbers intact', async () => {
+    const utils = await loadExportUtils();
+    expect(utils.createCsvContent?.([
+      ['=SUM(A1)', '+cmd|calc', '-cmd|calc', '@SUM(1+1)', '\t=1', -42.5],
+    ], { bom: false })).toBe("'=SUM(A1),'+cmd|calc,'-cmd|calc,'@SUM(1+1),'\t=1,-42.5");
+  });
 });
 
 describe('shared browser export actions', () => {

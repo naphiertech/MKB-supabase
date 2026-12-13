@@ -26,6 +26,7 @@ interface ForegroundTrackingPlugin {
     authToken?: string;
   }): Promise<{ status: string }>;
   stopTracking(): Promise<{ status: string }>;
+  updateAuthToken(options: { authToken: string }): Promise<{ status: string }>;
   isTracking(): Promise<{ active: boolean }>;
   addListener(
     eventName: 'onLocationUpdate',
@@ -84,6 +85,21 @@ export async function stopForegroundDutyTracking(): Promise<boolean> {
     return true;
   } catch (err) {
     console.warn('[ForegroundTracking] Failed to stop native foreground duty tracking:', err);
+    return false;
+  }
+}
+
+/**
+ * Pushes a refreshed Supabase JWT to an active Android native foreground tracking service.
+ */
+export async function syncForegroundTrackingAuthToken(authToken: string): Promise<boolean> {
+  if (!isNativeAndroid() || !authToken) return false;
+
+  try {
+    await ForegroundTracking.updateAuthToken({ authToken });
+    return true;
+  } catch (err) {
+    console.warn('[ForegroundTracking] Failed to sync refreshed auth token:', err);
     return false;
   }
 }

@@ -1,0 +1,7 @@
+project_id = "mkb-dashboard"
+
+[functions.admin-user-actions]
+verify_jwt = true
+
+[functions.notify-support-ticket]
+verify_jwt = true

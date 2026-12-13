@@ -136,23 +136,37 @@ export function PayrollHistory({ role = 'payroll' }: PayrollHistoryProps) {
       const { data: zData } = await supabase.from('zones').select('id, name').order('name');
       setZones(zData || []);
 
-      // 2. Fetch all historical payroll_records
-      const { data: recData, error } = await supabase
-        .from('payroll_records')
-        .select(`
-          *,
-          riders!inner(id, name, mkb_id, avatar_url, zone_id, zones!riders_zone_id_fkey(name)),
-          submitted_user:users!payroll_records_submitted_by_fkey(full_name, email),
-          approved_user:users!payroll_records_approved_by_fkey(full_name, email),
-          rejected_user:users!payroll_records_rejected_by_fkey(full_name, email),
-          returned_user:users!payroll_records_returned_by_fkey(full_name, email),
-          paid_user:users!payroll_records_paid_by_fkey(full_name, email)
-          ,payroll_delivery_lines(date, standard_delivered, heavy_delivered, failed, returned, applied_standard_rate, applied_heavy_rate, standard_earnings, heavy_earnings, gross_delivery_pay, rate_configuration_id, calculation_version)
-        `)
-        .order('cutoff_start', { ascending: false });
+      // 2. Fetch all historical payroll_records in 1,000-row pages
+      const CHUNK_SIZE = 1000;
+      const allRecords: unknown[] = [];
+      let from = 0;
+      let hasMore = true;
 
-      if (error) throw error;
-      setRecords((recData || []) as unknown as HistoricalRecord[]);
+      while (hasMore) {
+        const { data: recData, error } = await supabase
+          .from('payroll_records')
+          .select(`
+            *,
+            riders!inner(id, name, mkb_id, avatar_url, zone_id, zones!riders_zone_id_fkey(name)),
+            submitted_user:users!payroll_records_submitted_by_fkey(full_name, email),
+            approved_user:users!payroll_records_approved_by_fkey(full_name, email),
+            rejected_user:users!payroll_records_rejected_by_fkey(full_name, email),
+            returned_user:users!payroll_records_returned_by_fkey(full_name, email),
+            paid_user:users!payroll_records_paid_by_fkey(full_name, email)
+            ,payroll_delivery_lines(date, standard_delivered, heavy_delivered, failed, returned, applied_standard_rate, applied_heavy_rate, standard_earnings, heavy_earnings, gross_delivery_pay, rate_configuration_id, calculation_version)
+          `)
+          .order('cutoff_start', { ascending: false })
+          .order('id', { ascending: true })
+          .range(from, from + CHUNK_SIZE - 1);
+
+        if (error) throw error;
+        if (!recData || recData.length === 0) break;
+        allRecords.push(...recData);
+        hasMore = recData.length === CHUNK_SIZE;
+        from += CHUNK_SIZE;
+      }
+
+      setRecords(allRecords as HistoricalRecord[]);
     } catch (err) {
       console.error('Failed to load payroll history:', err);
     } finally {

@@ -17,6 +17,7 @@ import { logoutCurrentSessionLocally } from '../services/auth/authSecurity';
 import { clearRiderSensitiveCache } from '../services/riders/riderCacheService';
 import { getStaffAvatarSignedUrl } from '../services/users/userService';
 import { isStaffRole } from '../lib/users/staffProfilePolicy';
+import { syncForegroundTrackingAuthToken } from '../lib/foregroundTracking';
 import type { PageKey } from '../components/common/sidebar/sidebarNavigation';
 
 const STORAGE_KEY = "attenrider.session.v1";
@@ -109,6 +110,52 @@ let verifyingAuthUserId: string | null = null;
 let permissionChannel: ReturnType<typeof supabase.channel> | null = null;
 let permissionChannelUserId: string | null = null;
 let permissionChannelRefCount = 0;
+let authSubscription: { unsubscribe: () => void } | null = null;
+let authSubscriptionRefCount = 0;
+const staffAvatarCache = new Map<string, string | null>();
+const staffAvatarInFlight = new Map<string, Promise<string | null>>();
+
+function clearActiveSessionState(endingSession: Session | null = currentSession) {
+  const hadSession = currentSession !== null;
+  currentSession = null;
+  writeSession(null);
+  void clearOfflineRiderTrust();
+  if (endingSession?.role === 'rider') {
+    void clearRiderSensitiveCache(endingSession.id, endingSession.riderId);
+  }
+  if (endingSession?.id) {
+    staffAvatarCache.delete(endingSession.id);
+    staffAvatarInFlight.delete(endingSession.id);
+  }
+  if (hadSession) {
+    emit();
+  }
+}
+
+async function resolveSharedStaffAvatar(userId: string, forceRefresh = false): Promise<string | null> {
+  const legacyAvatar = typeof window !== 'undefined' ? window.localStorage.getItem(`custom_avatar_${userId}`) : null;
+  if (!forceRefresh && staffAvatarCache.has(userId)) {
+    return staffAvatarCache.get(userId) || legacyAvatar;
+  }
+  let pending = staffAvatarInFlight.get(userId);
+  if (!pending || forceRefresh) {
+    pending = getStaffAvatarSignedUrl(userId)
+      .then((signedAvatar) => {
+        const resolved = signedAvatar || legacyAvatar;
+        staffAvatarCache.set(userId, resolved);
+        return resolved;
+      })
+      .catch((error) => {
+        console.warn('Unable to refresh private staff profile photo:', error);
+        return legacyAvatar;
+      })
+      .finally(() => {
+        staffAvatarInFlight.delete(userId);
+      });
+    staffAvatarInFlight.set(userId, pending);
+  }
+  return pending;
+}
 
 function emit() {
   listeners.forEach((l) => l(currentSession));
@@ -195,6 +242,117 @@ async function logUnauthorizedAttempt(params: {
   if (rpcErr) console.warn('[Auth] Failed to log unauthorized attempt:', rpcErr);
 }
 
+async function verifyRiderDeviceOrSignOut(params: {
+  authUserId: string;
+  riderId: string | null | undefined;
+  riderName: string;
+  logDeniedAttempt: boolean;
+}): Promise<{ allowed: true } | { allowed: false; title: string; error: string }> {
+  try {
+    const deviceId = await getDeviceIdentifier();
+    const { data: devCheck, error: devErr } = await supabase.rpc("validate_and_register_device", {
+      p_device_uuid: deviceId.deviceUuid,
+      p_fingerprint_hash: deviceId.fingerprintHash,
+      p_device_name: deviceId.deviceName,
+      p_platform: deviceId.platform,
+      p_user_agent: deviceId.userAgent,
+      p_ip: null,
+    });
+
+    if (devErr) {
+      console.error("[Auth] Device validation RPC error:", devErr);
+      await supabase.auth.signOut().catch(() => undefined);
+      clearActiveSessionState(currentSession);
+      return {
+        allowed: false,
+        title: "Device Verification Failed",
+        error: `Device validation service unavailable. (${devErr.message})`,
+      };
+    }
+
+    const result = devCheck as {
+      allowed: boolean;
+      reason?: string;
+      registered_device_name?: string;
+      registered_at?: string;
+    } | null;
+
+    if (result && !result.allowed) {
+      const regDevice = result.registered_device_name || "another registered device";
+      const regDate = result.registered_at ? ` (registered ${new Date(result.registered_at).toLocaleDateString()})` : "";
+
+      if (params.logDeniedAttempt) {
+        const loc = await Promise.race([
+          fetchIpLocation(),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 800)),
+        ]).catch(() => null);
+
+        const locInfo = loc ? ` from ${loc.city}, ${loc.region} (IP: ${loc.ip}, ISP: ${loc.org})` : "";
+
+        await logActivity({
+          userId: params.authUserId,
+          riderId: params.riderId || undefined,
+          eventType: "unauthorized_device_access",
+          description: `Unauthorized device login attempt for Rider "${params.riderName}" blocked on ${deviceId.deviceName} (${deviceId.platform})${locInfo}`,
+          metadata: {
+            attempted_device_uuid: deviceId.deviceUuid,
+            attempted_device_name: deviceId.deviceName,
+            attempted_platform: deviceId.platform,
+            registered_device_name: regDevice,
+            ip: loc?.ip,
+            city: loc?.city,
+            region: loc?.region,
+            country: loc?.country_name,
+            org: loc?.org,
+          },
+        });
+
+        await dispatchNotificationSafe({
+          category: "account",
+          priority: "high",
+          type: "system",
+          title: "Unauthorized Device Access Blocked",
+          message: `Blocked login attempt for rider ${params.riderName} from unauthorized device (${deviceId.deviceName}). Bound to ${regDevice}.`,
+          riderId: params.riderId || undefined,
+          actionLink: "/audit_logs",
+          targetRoles: ["hr", "admin"],
+        });
+      }
+
+      await supabase.auth.signOut().catch(() => undefined);
+      clearActiveSessionState(currentSession);
+
+      return {
+        allowed: false,
+        title: "Device Access Revoked",
+        error: params.logDeniedAttempt
+          ? `Device Lock Active: This rider account is actively bound to ${regDevice}${regDate}. Logins from untrusted devices are blocked. Contact HR or Admin to request a device reset/transfer.`
+          : `This rider account is locked to ${regDevice}. Please contact HR/Admin.`,
+      };
+    }
+
+    if (params.riderId) {
+      await saveOfflineRiderTrust(createOfflineRiderTrustRecord(
+        { authUserId: params.authUserId, riderId: params.riderId },
+        deviceId.fingerprintHash,
+      ));
+    } else {
+      await clearOfflineRiderTrust();
+    }
+
+    return { allowed: true };
+  } catch (devCheckError) {
+    console.error("[Auth] Unexpected device check error:", devCheckError);
+    await supabase.auth.signOut().catch(() => undefined);
+    clearActiveSessionState(currentSession);
+    return {
+      allowed: false,
+      title: "Device Verification Failed",
+      error: "Failed to verify device authorization. Please try again.",
+    };
+  }
+}
+
 async function verifyAndApplyAuthenticatedUser(authUser: {
   id: string;
   email?: string | null;
@@ -224,8 +382,8 @@ async function verifyAndApplyAuthenticatedUser(authUser: {
         metadata: { auth_user_id: authUser.id },
       });
 
-      await supabase.auth.signOut();
-      applySession(null);
+      await supabase.auth.signOut().catch(() => undefined);
+      clearActiveSessionState(currentSession);
       pushToast({
         title: "Access Denied",
         description: `The email "${attemptedEmail}" is not registered in the system.`,
@@ -243,8 +401,8 @@ async function verifyAndApplyAuthenticatedUser(authUser: {
         metadata: { auth_user_id: authUser.id, role: profile.role },
       });
 
-      await supabase.auth.signOut();
-      applySession(null);
+      await supabase.auth.signOut().catch(() => undefined);
+      clearActiveSessionState(currentSession);
       pushToast({
         title: "Access Denied",
         description: profile.employment_status === 'archived'
@@ -253,6 +411,23 @@ async function verifyAndApplyAuthenticatedUser(authUser: {
         tone: "error",
       });
       return;
+    }
+
+    if (profile.role === "rider") {
+      const deviceResult = await verifyRiderDeviceOrSignOut({
+        authUserId: authUser.id,
+        riderId: profile.rider_id,
+        riderName: profile.full_name || authUser.email || "Rider",
+        logDeniedAttempt: true,
+      });
+      if (!deviceResult.allowed) {
+        pushToast({
+          title: deviceResult.title,
+          description: deviceResult.error,
+          tone: "error",
+        });
+        return;
+      }
     }
 
     const next = buildSessionFromProfile(authUser.id, authUser.email ?? "", profile);
@@ -280,7 +455,12 @@ async function reconcileCurrentSession(authUser: { id: string; email?: string | 
     .eq('id', authUser.id)
     .single();
 
-  if (error || !profile || isProfileLoginBlocked(profile)) return;
+  if (error || !profile) return;
+  if (isProfileLoginBlocked(profile)) {
+    await supabase.auth.signOut().catch(() => undefined);
+    clearActiveSessionState(currentSession);
+    return;
+  }
 
   const next = buildSessionFromProfile(authUser.id, authUser.email ?? currentSession.email, profile);
   if (!currentSession || currentSession.id !== authUser.id) return;
@@ -330,23 +510,18 @@ export function useAuth() {
       return;
     }
     let active = true;
-    const loadAvatar = async () => {
+    const loadAvatar = async (forceRefresh = false) => {
       const legacyAvatar = localStorage.getItem(`custom_avatar_${session.id}`);
       if (!isStaffRole(session.role)) {
         if (active) setCustomAvatar(legacyAvatar);
         return;
       }
-      try {
-        const signedAvatar = await getStaffAvatarSignedUrl(session.id);
-        if (active) setCustomAvatar(signedAvatar || legacyAvatar);
-      } catch (error) {
-        console.warn('Unable to refresh private staff profile photo:', error);
-        if (active) setCustomAvatar(legacyAvatar);
-      }
+      const resolved = await resolveSharedStaffAvatar(session.id, forceRefresh);
+      if (active) setCustomAvatar(resolved);
     };
 
-    void loadAvatar();
-    const handleAvatarUpdate = () => void loadAvatar();
+    void loadAvatar(false);
+    const handleAvatarUpdate = () => void loadAvatar(true);
 
     window.addEventListener("avatar-updated", handleAvatarUpdate);
     window.addEventListener("storage", handleAvatarUpdate);
@@ -411,7 +586,7 @@ export function useAuth() {
             };
             if (isProfileLoginBlocked(profileRow)) {
               void supabase.auth.signOut().catch(() => undefined);
-              applySession(null);
+              clearActiveSessionState(currentSession);
               return;
             }
             const next = buildSessionFromProfile(
@@ -442,7 +617,6 @@ export function useAuth() {
 
   // Background revalidation on startup/refresh with Offline Device Gatekeeping
   useEffect(() => {
-    let active = true;
     async function initializeAuth() {
       if (hasInitialized) return;
       hasInitialized = true;
@@ -473,10 +647,7 @@ export function useAuth() {
 
           if (deniedReason) {
             console.warn(`[Auth] Offline rider access denied: ${deniedReason}.`);
-            currentSession = null;
-            writeSession(null);
-            await clearOfflineRiderTrust();
-            emit();
+            clearActiveSessionState(offlineSession);
             pushToast({
               title: 'Offline Access Denied',
               description: offlineAccessDescription(deniedReason),
@@ -494,11 +665,7 @@ export function useAuth() {
         } = await supabase.auth.getSession();
 
         if (!supabaseSession?.user) {
-          if (currentSession !== null) {
-            currentSession = null;
-            writeSession(null);
-            emit();
-          }
+          clearActiveSessionState(currentSession);
           return;
         }
 
@@ -518,10 +685,8 @@ export function useAuth() {
             metadata: { auth_user_id: supabaseSession.user.id },
           });
 
-          await supabase.auth.signOut();
-          currentSession = null;
-          writeSession(null);
-          emit();
+          await supabase.auth.signOut().catch(() => undefined);
+          clearActiveSessionState(currentSession);
           pushToast({
             title: "Access Denied",
             description: `The email "${attemptedEmail}" is not registered in the system.`,
@@ -539,10 +704,8 @@ export function useAuth() {
             metadata: { auth_user_id: supabaseSession.user.id, role: profile.role },
           });
 
-          await supabase.auth.signOut();
-          currentSession = null;
-          writeSession(null);
-          emit();
+          await supabase.auth.signOut().catch(() => undefined);
+          clearActiveSessionState(currentSession);
           pushToast({
             title: "Access Denied",
             description: profile.employment_status === 'archived'
@@ -553,102 +716,81 @@ export function useAuth() {
           return;
         }
 
-        // Rider trusted device revalidation on startup
+        // Rider trusted device revalidation on startup (fail closed when online)
         if (profile.role === "rider") {
-          try {
-            const deviceId = await getDeviceIdentifier();
-            const { data: devCheck, error: deviceValidationError } = await supabase.rpc("validate_and_register_device", {
-              p_device_uuid: deviceId.deviceUuid,
-              p_fingerprint_hash: deviceId.fingerprintHash,
-              p_device_name: deviceId.deviceName,
-              p_platform: deviceId.platform,
-              p_user_agent: deviceId.userAgent,
-              p_ip: null,
+          const deviceResult = await verifyRiderDeviceOrSignOut({
+            authUserId: supabaseSession.user.id,
+            riderId: profile.rider_id,
+            riderName: profile.full_name || supabaseSession.user.email || "Rider",
+            logDeniedAttempt: false,
+          });
+          if (!deviceResult.allowed) {
+            pushToast({
+              title: deviceResult.title,
+              description: deviceResult.error,
+              tone: "error",
             });
-
-            if (deviceValidationError) throw deviceValidationError;
-
-            const result = devCheck as { allowed: boolean; registered_device_name?: string } | null;
-            if (result && !result.allowed) {
-              await supabase.auth.signOut();
-              currentSession = null;
-              writeSession(null);
-              await clearOfflineRiderTrust();
-              emit();
-              pushToast({
-                title: "Device Access Revoked",
-                description: `This rider account is locked to ${result.registered_device_name || "another device"}. Please contact HR/Admin.`,
-                tone: "error",
-              });
-              return;
-            }
-
-            if (profile.rider_id) {
-              await saveOfflineRiderTrust(createOfflineRiderTrustRecord(
-                { authUserId: supabaseSession.user.id, riderId: profile.rider_id },
-                deviceId.fingerprintHash
-              ));
-            } else {
-              await clearOfflineRiderTrust();
-            }
-          } catch (err) {
-            console.warn("[Auth] Startup device revalidation warning:", err);
+            return;
           }
         }
 
-        if (active) {
-          const next = buildSessionFromProfile(
-            supabaseSession.user.id,
-            supabaseSession.user.email ?? "",
-            profile,
-          );
-          applySession(next);
+        const next = buildSessionFromProfile(
+          supabaseSession.user.id,
+          supabaseSession.user.email ?? "",
+          profile,
+        );
+        applySession(next);
 
-          // Safely record user active session timestamp
-          supabase.rpc("update_my_last_login").then(({ error: stampErr }) => {
-            if (stampErr) {
-              console.error("[Auth] Failed to update session last login timestamp:", stampErr);
-            }
-          });
-        }
+        // Safely record user active session timestamp
+        supabase.rpc("update_my_last_login").then(({ error: stampErr }) => {
+          if (stampErr) {
+            console.error("[Auth] Failed to update session last login timestamp:", stampErr);
+          }
+        });
       } catch (err) {
         console.error("Auth initialization error:", err);
       } finally {
-        if (active) markAuthReady();
+        markAuthReady();
       }
     }
 
-    initializeAuth();
+    void initializeAuth();
 
-    // Sync active signouts/changes
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (event, sbSession) => {
-      if (event === "SIGNED_OUT" || !sbSession) {
-        if (currentSession !== null) {
-          currentSession = null;
-          writeSession(null);
-          void clearOfflineRiderTrust();
-          emit();
+    if (!authSubscription) {
+      const {
+        data: { subscription },
+      } = supabase.auth.onAuthStateChange(async (event, sbSession) => {
+        if (event === "SIGNED_OUT" || !sbSession) {
+          clearActiveSessionState(currentSession);
+        } else {
+          if ((event === "TOKEN_REFRESHED" || event === "SIGNED_IN") && sbSession.access_token && currentSession?.role === "rider") {
+            void syncForegroundTrackingAuthToken(sbSession.access_token);
+          }
+          if (event === "SIGNED_IN" && !isPasswordSignInPending && (!currentSession || currentSession.id !== sbSession.user.id)) {
+            setTimeout(() => {
+              void verifyAndApplyAuthenticatedUser(sbSession.user).catch((error) => {
+                console.error('Unable to verify authenticated user:', error);
+              });
+            }, 0);
+          } else if (event !== "INITIAL_SESSION") {
+            setTimeout(() => {
+              void reconcileCurrentSession(sbSession.user).catch((error) => {
+                console.error('Unable to reconcile authenticated profile:', error);
+              });
+            }, 0);
+          }
         }
-      } else if (event === "SIGNED_IN" && !isPasswordSignInPending && (!currentSession || currentSession.id !== sbSession.user.id)) {
-        setTimeout(() => {
-          void verifyAndApplyAuthenticatedUser(sbSession.user).catch((error) => {
-            console.error('Unable to verify authenticated user:', error);
-          });
-        }, 0);
-      } else if (event !== "INITIAL_SESSION") {
-        setTimeout(() => {
-          void reconcileCurrentSession(sbSession.user).catch((error) => {
-            console.error('Unable to reconcile authenticated profile:', error);
-          });
-        }, 0);
-      }
-    });
+      });
+      authSubscription = subscription;
+    }
+    authSubscriptionRefCount += 1;
 
     return () => {
-      active = false;
-      subscription.unsubscribe();
+      authSubscriptionRefCount = Math.max(0, authSubscriptionRefCount - 1);
+      if (authSubscriptionRefCount === 0 && authSubscription) {
+        authSubscription.unsubscribe();
+        authSubscription = null;
+      }
     };
   }, []);
 
@@ -713,103 +855,14 @@ export function useAuth() {
 
         // Validate Trusted Device for Rider accounts
         if (profile.role === "rider") {
-          try {
-            const deviceId = await getDeviceIdentifier();
-            const { data: devCheck, error: devErr } = await supabase.rpc("validate_and_register_device", {
-              p_device_uuid: deviceId.deviceUuid,
-              p_fingerprint_hash: deviceId.fingerprintHash,
-              p_device_name: deviceId.deviceName,
-              p_platform: deviceId.platform,
-              p_user_agent: deviceId.userAgent,
-              p_ip: null,
-            });
-
-            if (devErr) {
-              console.error("[Auth] Device validation RPC error:", devErr);
-              await supabase.auth.signOut();
-              return {
-                ok: false,
-                error: `Device validation service unavailable. (${devErr.message})`,
-              };
-            }
-
-            const result = devCheck as {
-              allowed: boolean;
-              reason: string;
-              registered_device_name?: string;
-              registered_at?: string;
-            } | null;
-
-            if (result && !result.allowed) {
-              const regDevice = result.registered_device_name || "another registered device";
-              const regDate = result.registered_at ? ` (registered ${new Date(result.registered_at).toLocaleDateString()})` : "";
-              const userId = authData.user.id;
-              const riderName = profile.full_name || email;
-
-              // Fast race IP location fetch with 800ms timeout
-              const loc = await Promise.race([
-                fetchIpLocation(),
-                new Promise<null>((resolve) => setTimeout(() => resolve(null), 800)),
-              ]).catch(() => null);
-
-              const locInfo = loc ? ` from ${loc.city}, ${loc.region} (IP: ${loc.ip}, ISP: ${loc.org})` : "";
-
-              // Log unauthorized device access attempt to activity_logs table BEFORE signing out
-              await logActivity({
-                userId,
-                riderId: profile.rider_id || undefined,
-                eventType: "unauthorized_device_access",
-                description: `Unauthorized device login attempt for Rider "${riderName}" blocked on ${deviceId.deviceName} (${deviceId.platform})${locInfo}`,
-                metadata: {
-                  attempted_device_uuid: deviceId.deviceUuid,
-                  attempted_device_name: deviceId.deviceName,
-                  attempted_platform: deviceId.platform,
-                  registered_device_name: regDevice,
-                  ip: loc?.ip,
-                  city: loc?.city,
-                  region: loc?.region,
-                  country: loc?.country_name,
-                  org: loc?.org,
-                },
-              });
-
-              // Dispatch high-priority security alert notification to HR & Admin BEFORE signing out
-              await dispatchNotificationSafe({
-                category: "account",
-                priority: "high",
-                type: "system",
-                title: "Unauthorized Device Access Blocked",
-                message: `Blocked login attempt for rider ${riderName} from unauthorized device (${deviceId.deviceName}). Bound to ${regDevice}.`,
-                riderId: profile.rider_id || undefined,
-                actionLink: "/audit_logs",
-                targetRoles: ["hr", "admin"],
-              });
-
-              // Sign out after activity log and notification are successfully recorded
-              await supabase.auth.signOut();
-              await clearOfflineRiderTrust();
-
-              return {
-                ok: false,
-                error: `Device Lock Active: This rider account is actively bound to ${regDevice}${regDate}. Logins from untrusted devices are blocked. Contact HR or Admin to request a device reset/transfer.`,
-              };
-            }
-
-            if (profile.rider_id) {
-              await saveOfflineRiderTrust(createOfflineRiderTrustRecord(
-                { authUserId: authData.user.id, riderId: profile.rider_id },
-                deviceId.fingerprintHash
-              ));
-            } else {
-              await clearOfflineRiderTrust();
-            }
-          } catch (devCheckError) {
-            console.error("[Auth] Unexpected device check error:", devCheckError);
-            await supabase.auth.signOut();
-            return {
-              ok: false,
-              error: "Failed to verify device authorization. Please try again.",
-            };
+          const deviceResult = await verifyRiderDeviceOrSignOut({
+            authUserId: authData.user.id,
+            riderId: profile.rider_id,
+            riderName: profile.full_name || email,
+            logDeniedAttempt: true,
+          });
+          if (!deviceResult.allowed) {
+            return { ok: false, error: deviceResult.error };
           }
         }
 
@@ -862,11 +915,7 @@ export function useAuth() {
     } catch (err) {
       console.warn("SignOut warning:", err);
     }
-    currentSession = null;
-    writeSession(null);
-    void clearOfflineRiderTrust();
-    if (endingSession?.role === 'rider') void clearRiderSensitiveCache(endingSession.id, endingSession.riderId);
-    emit();
+    clearActiveSessionState(endingSession);
     pushToast({
       title: "Signed out",
       description: "You have been logged out successfully.",
@@ -881,11 +930,7 @@ export function useAuth() {
     } catch (err) {
       console.warn('Local sign-out warning:', err);
     }
-    currentSession = null;
-    writeSession(null);
-    void clearOfflineRiderTrust();
-    if (endingSession?.role === 'rider') void clearRiderSensitiveCache(endingSession.id, endingSession.riderId);
-    emit();
+    clearActiveSessionState(endingSession);
     pushToast({
       title: 'Session ended',
       description: 'This session was logged out from another signed-in device.',
@@ -893,42 +938,11 @@ export function useAuth() {
     });
   }, []);
 
-  const signInWithGoogle = useCallback(async (): Promise<SignInResult> => {
-    try {
-      const redirectTo = `${window.location.origin}${window.location.pathname}`;
-      const { error: authError } = await supabase.auth.signInWithOAuth({
-        provider: 'google',
-        options: {
-          redirectTo,
-          queryParams: {
-            access_type: 'offline',
-            prompt: 'consent',
-          },
-        },
-      });
-
-      if (authError) {
-        return {
-          ok: false,
-          error: authError.message || 'Google sign-in could not be initiated.',
-        };
-      }
-      return { ok: true };
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'An unexpected error occurred during Google sign-in.';
-      return {
-        ok: false,
-        error: message,
-      };
-    }
-  }, []);
-
   const state = {
     session,
     isReady,
     user,
     signIn,
-    signInWithGoogle,
     signOut,
     signOutLocally,
   };

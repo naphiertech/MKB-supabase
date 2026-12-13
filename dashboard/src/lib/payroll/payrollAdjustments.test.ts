@@ -3,6 +3,7 @@ import {
   calculatePayrollAdjustmentTotals,
   calculatePayrollRecordTotals,
   calculatePayslipNetPay,
+  categorizeDeductionCode,
   LEGACY_FM_PICKUP_RATE,
   payslipAdjustmentsFromRecord,
   resolvePayrollWorksheet,
@@ -300,6 +301,31 @@ describe('payroll adjustment compatibility helpers', () => {
         { code: 'late_onhold', label: 'Late Onhold Penalty', amount: 100, category: 'attendance' },
         { code: 'late_remittance', label: 'Late Remittance Penalty', amount: 50, category: 'penalty' },
         { code: 'absent_without_notice', label: 'Absent Without Notice', amount: 500, category: 'attendance' },
+      ]);
+    });
+
+    it('categorizes late_remittance as penalty while keeping late_onhold as attendance', () => {
+      expect(categorizeDeductionCode('late_remittance')).toBe('penalty');
+      expect(categorizeDeductionCode('late_onhold')).toBe('attendance');
+      expect(categorizeDeductionCode('absent_without_notice')).toBe('attendance');
+
+      const snapshotRecord = {
+        id: 'rec-remit',
+        status: 'approved',
+        gross_pay: 2000,
+        adjustment_snapshot: {
+          version: 2,
+          items: [
+            { code: 'late_remittance' as const, label: 'Late Remittance', category: 'deduction' as const, input_mode: 'manual_amount' as const, active: true, amount: 150 },
+            { code: 'late_onhold' as const, label: 'Late Delivery Onhold', category: 'deduction' as const, input_mode: 'manual_amount' as const, active: true, amount: 50 },
+          ],
+        },
+      };
+
+      const result = resolvePayrollWorksheet(snapshotRecord);
+      expect(result.deductionsList).toEqual([
+        { code: 'late_remittance', label: 'Late Remittance', amount: 150, category: 'penalty' },
+        { code: 'late_onhold', label: 'Late Delivery Onhold', amount: 50, category: 'attendance' },
       ]);
     });
   });

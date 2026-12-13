@@ -52,6 +52,8 @@ export function HubProvider({ children }: { children: ReactNode }) {
       const next = storedHubId ?? (canSelectAll ? null : accessible[0]?.id ?? null);
       setWorkspaceHubId(next);
       setSelectedHubId(next);
+    } catch (err) {
+      console.error('[HubContext] Failed to load accessible hubs:', err);
     } finally {
       setReadyUserId(sessionId);
     }
