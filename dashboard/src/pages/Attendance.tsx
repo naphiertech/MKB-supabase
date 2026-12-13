@@ -30,8 +30,8 @@ import { getRidersLookup } from '../services/riders/riderService';
 import { AttendanceDetailsPanel } from '../components/attendance/AttendanceDetailsPanels';
 import { AttendanceCorrectionDrawer } from '../components/attendance/AttendanceCorrectionDrawer';
 import { AttendanceAuditHistoryDrawer } from '../components/attendance/AttendanceAuditHistoryDrawer';
+import { BulkDtrExportModal } from '../components/attendance/BulkDtrExportModal';
 import { appToast } from '../hooks/useToast';
-import { exportEmployeeDTR } from '../lib/exports/employeeExport';
 import { exportAttendanceCsv, exportAttendancePdf } from '../lib/exports/attendanceExport';
 import type { EmploymentStatus } from '../services/types';
 import { useAttendanceContextVersion } from '../hooks/useAttendanceContextVersion';
@@ -85,7 +85,6 @@ export function Attendance() {
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   const today = getLocalDateString();
-  const sevenDaysAgo = getLocalDateString(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000));
   const [dateFrom, setDateFrom] = useState<string>(today);
   const [dateTo, setDateTo] = useState<string>(today);
   const [activeQuickRange, setActiveQuickRange] = useState<QuickRange>('today');
@@ -96,8 +95,6 @@ export function Attendance() {
 
   // DTR states
   const [dtrModalOpen, setDtrModalOpen] = useState(false);
-  const [dtrRiderId, setDtrRiderId] = useState('');
-  const [dtrDateFrom, setDtrDateFrom] = useState<string>(sevenDaysAgo);
   const [ridersList, setRidersList] = useState<{
     id: string;
     name: string;
@@ -324,32 +321,6 @@ export function Attendance() {
 
   const handleExportPDF = () => {
     exportAttendancePdf(filtered, { from: dateFrom, to: dateTo });
-  };
-
-  const handleDownloadDTR = async (riderId: string) => {
-    const selectedDtrRider = ridersList.find((r) => r.id === riderId);
-    if (!selectedDtrRider) return;
-
-    const riderZone = selectedDtrRider.zoneName || 'Zamboanga City';
-    const monthStart = `${dtrDateFrom.slice(0, 7)}-01`;
-    const monthEndDate = new Date(`${monthStart}T00:00:00.000Z`);
-    monthEndDate.setUTCMonth(monthEndDate.getUTCMonth() + 1);
-    monthEndDate.setUTCDate(0);
-    const monthEnd = monthEndDate.toISOString().slice(0, 10);
-
-    try {
-      const riderLogs = await listAttendanceContext({ fromDate: monthStart, toDate: monthEnd, riderId });
-      exportEmployeeDTR({
-        riderName: selectedDtrRider.name,
-        riderRole: 'RIDER',
-        zoneName: riderZone,
-        calendarDate: new Date(`${monthStart}T00:00:00.000Z`),
-        logs: riderLogs,
-      });
-    } catch (error) {
-      console.error('Failed to load Attendance context for DTR:', error);
-      appToast.error('Unable to load Attendance context for this DTR.');
-    }
   };
 
   const refreshAttendance = () => {
@@ -667,120 +638,13 @@ export function Attendance() {
         onViewHistory={handleOpenHistory}
       />
 
-      {/* DTR Print Preview Modal */}
-      {dtrModalOpen &&
-        (() => {
-          const selectedDtrRider = ridersList.find((r) => r.id === dtrRiderId);
-
-          // Compute DTR dates for the entire month
-          const dtrDays = (() => {
-            if (!dtrDateFrom) return [];
-            const start = new Date(dtrDateFrom);
-            const year = start.getFullYear();
-            const month = start.getMonth();
-
-            const dates: { dayNum: number; dateString: string; displayDate: string }[] = [];
-            for (let day = 1; day <= 31; day++) {
-              const dateString = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-              dates.push({
-                dayNum: day,
-                dateString,
-                displayDate: `${String(month + 1).padStart(2, '0')}/${String(day).padStart(2, '0')}`
-              });
-            }
-            return dates;
-          })();
-
-          return (
-            <div className="fixed inset-0 z-[1200] flex items-center justify-center bg-black/60 p-4">
-              <div className="viewport-dialog relative w-full max-w-2xl space-y-5 rounded-xl bg-white p-4 shadow-2xl animate-in fade-in zoom-in-95 duration-200 sm:rounded-2xl sm:p-6">
-                <div className="flex justify-between items-center pb-3 border-b border-border">
-                  <div>
-                    <h3 className="text-base font-bold text-foreground">Generate Daily Time Record (DTR)</h3>
-                    <p className="text-xs text-muted-foreground">
-                      Select an employee and period to export an official DTR Form.
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => setDtrModalOpen(false)}
-                    className="text-muted-foreground hover:text-foreground p-1.5 rounded-lg hover:bg-panel-bg"
-                  >
-                    <Printer className="w-5 h-5 opacity-0" /> {/* Spacer */}
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <FilterField label="Select Employee">
-                    <select
-                      value={dtrRiderId}
-                      onChange={(e) => setDtrRiderId(e.target.value)}
-                      className="att-input w-full"
-                    >
-                      <option value="">-- Choose Rider --</option>
-                      {ridersList.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.name} {r.mkb_id ? `(${r.mkb_id})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </FilterField>
-
-                  <FilterField label="Month Period">
-                    <input
-                      type="date"
-                      value={dtrDateFrom}
-                      onChange={(e) => setDtrDateFrom(e.target.value)}
-                      className="att-input w-full"
-                    />
-                  </FilterField>
-                </div>
-
-                {dtrRiderId && (
-                  <div className="bg-panel-bg border border-border rounded-xl p-4 space-y-3">
-                    <div className="flex items-center justify-between text-xs border-b border-border pb-2">
-                      <span className="font-semibold text-foreground">Preview Information</span>
-                      <span className="text-muted-foreground font-mono">{dtrDays.length} Days in Period</span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
-                      <div>
-                        Rider: <strong className="text-foreground">{selectedDtrRider?.name}</strong>
-                      </div>
-                      <div>
-                        Zone: <strong className="text-foreground">{selectedDtrRider?.zoneName}</strong>
-                      </div>
-                      <div>
-                        Role: <strong className="text-foreground">RIDER</strong>
-                      </div>
-                      <div>
-                        Month: <strong className="text-foreground">{dtrDateFrom}</strong>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex justify-end gap-3 pt-3 border-t border-border">
-                  <button
-                    onClick={() => setDtrModalOpen(false)}
-                    className="px-4 py-2 text-xs font-semibold text-muted-foreground hover:text-foreground rounded-lg hover:bg-panel-bg transition"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    disabled={!dtrRiderId}
-                    onClick={() => {
-                      handleDownloadDTR(dtrRiderId);
-                      setDtrModalOpen(false);
-                    }}
-                    className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-primary hover:bg-primary-hover disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold transition shadow-sm"
-                  >
-                    <Printer className="w-4 h-4" />
-                    <span>Download PDF DTR</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          );
-        })()}
+      <BulkDtrExportModal
+        open={dtrModalOpen}
+        onClose={() => setDtrModalOpen(false)}
+        riders={ridersList}
+        selectedHubId={selectedHubId}
+        defaultMonth={dateFrom.slice(0, 7)}
+      />
 
       {/* Attendance Correction Drawer */}
       <AttendanceCorrectionDrawer

@@ -152,14 +152,12 @@ export function exportEmployeeDTR({
   }
 }
 
-export function renderEmployeeDtrPdf(data: DtrDocumentData): void {
-    const doc = new jsPDF({
-      orientation: 'portrait',
-      unit: 'mm',
-      format: 'a4'
-    });
+export function appendEmployeeDtrPages(doc: jsPDF, data: DtrDocumentData, isFirstDocument = true): void {
+  if (!isFirstDocument) {
+    doc.addPage('a4', 'portrait');
+  }
 
-    const { year, monthName } = data.month;
+  const { year, monthName } = data.month;
 
     const drawSingleDTR = (startX: number) => {
       doc.setFont('helvetica', 'normal');
@@ -334,11 +332,25 @@ export function renderEmployeeDtrPdf(data: DtrDocumentData): void {
       drawSingleSupplemental(10);
       drawSingleSupplemental(110);
     }
+}
 
-    const filename = buildExportFilename({
-      prefix: 'dtr',
-      identifier: `${data.employee.name}_${monthName}_${year}`,
-      extension: 'pdf',
-    });
-    downloadBlob(doc.output('blob'), filename);
+export function createEmployeeDtrPdf(data: DtrDocumentData): jsPDF {
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+  appendEmployeeDtrPages(doc, data, true);
+  return doc;
+}
+
+export function renderEmployeeDtrPdf(data: DtrDocumentData): void {
+  const doc = createEmployeeDtrPdf(data);
+  const { year, monthName } = data.month;
+  const filename = buildExportFilename({
+    prefix: 'dtr',
+    identifier: `${data.employee.name}_${monthName}_${year}`,
+    extension: 'pdf',
+  });
+  downloadBlob(doc.output('blob'), filename);
 }

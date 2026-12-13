@@ -48,6 +48,8 @@ vi.mock('../services/attendance/dtrParserService', () => ({
 }));
 
 vi.mock('../lib/exports/employeeExport', () => ({
+  appendEmployeeDtrPages: vi.fn(),
+  createEmployeeDtrPdf: vi.fn(),
   exportEmployeeDTR: vi.fn(),
 }));
 
