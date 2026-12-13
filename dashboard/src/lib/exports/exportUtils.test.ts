@@ -13,7 +13,8 @@ type ExportUtilsModule = {
     prefix: string; identifier?: string; from?: string; to?: string; extension: string;
   }) => string;
   createCsvContent?: (rows: Array<Array<string | number | boolean | null | undefined>>, options?: { bom?: boolean }) => string;
-  downloadBlob?: (blob: Blob, filename: string) => void;
+  downloadBlob?: (blob: Blob, filename: string, options?: { csvRows?: Array<Array<string | number | boolean | null | undefined>> }) => void;
+  downloadCsv?: (rows: Array<Array<string | number | boolean | null | undefined>>, filename: string) => void;
   printCurrentDocument?: () => void;
 };
 
@@ -78,7 +79,111 @@ describe('shared export formatting', () => {
 });
 
 describe('shared browser export actions', () => {
-  it('downloads through one object URL and reliably revokes it', async () => {
+  it('opens PDF exports in a preview tab with download link and revokes URL on unload', async () => {
+    vi.useFakeTimers();
+    const utils = await loadExportUtils();
+    const createObjectURL = vi.fn(() => 'blob:pdf-preview');
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectURL });
+
+    let writtenHtml = '';
+    const listeners: Record<string, Array<() => void>> = {};
+    const mockPopup = {
+      document: {
+        open: vi.fn(),
+        write: vi.fn((html: string) => {
+          writtenHtml += html;
+        }),
+        close: vi.fn(),
+      },
+      addEventListener: vi.fn((event: string, cb: () => void) => {
+        listeners[event] = listeners[event] ?? [];
+        listeners[event].push(cb);
+      }),
+    };
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(mockPopup as unknown as Window);
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+
+    const blob = new Blob(['%PDF-1.4'], { type: 'application/pdf' });
+    utils.downloadBlob?.(blob as Blob, 'dtr_report.pdf');
+
+    expect(openSpy).toHaveBeenCalledWith('', '_blank');
+    expect(createObjectURL).toHaveBeenCalledWith(blob);
+    expect(click).not.toHaveBeenCalled();
+    expect(mockPopup.document.open).toHaveBeenCalledTimes(1);
+    expect(mockPopup.document.close).toHaveBeenCalledTimes(1);
+    expect(writtenHtml).toContain('<iframe id="preview-frame" class="pdf-frame" src="blob:pdf-preview" title="dtr_report.pdf"></iframe>');
+    expect(writtenHtml).toContain('download="dtr_report.pdf"');
+    expect(writtenHtml).toContain('>Print</button>');
+
+    await vi.runAllTimersAsync();
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+
+    listeners.beforeunload?.forEach((cb) => cb());
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:pdf-preview');
+  });
+
+  it('opens CSV exports as an HTML-escaped table preview tab with Download action', async () => {
+    const utils = await loadExportUtils();
+    const createObjectURL = vi.fn(() => 'blob:csv-preview');
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL });
+
+    let writtenHtml = '';
+    const mockPopup = {
+      document: {
+        open: vi.fn(),
+        write: vi.fn((html: string) => {
+          writtenHtml += html;
+        }),
+        close: vi.fn(),
+      },
+      addEventListener: vi.fn(),
+    };
+    vi.spyOn(window, 'open').mockReturnValue(mockPopup as unknown as Window);
+
+    utils.downloadCsv?.(
+      [
+        ['Rider', 'Status'],
+        ['<script>alert(1)</script>', 'Present'],
+      ],
+      'attendance.csv',
+    );
+
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(writtenHtml).toContain('<table><thead><tr><th>Rider</th><th>Status</th></tr></thead>');
+    expect(writtenHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(writtenHtml).not.toContain('<script>alert(1)</script>');
+    expect(writtenHtml).toContain('download="attendance.csv"');
+  });
+
+  it('opens binary archive/XLSX exports in a preview card with explicit Download button', async () => {
+    const utils = await loadExportUtils();
+    const createObjectURL = vi.fn(() => 'blob:zip-preview');
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL });
+
+    let writtenHtml = '';
+    const mockPopup = {
+      document: {
+        open: vi.fn(),
+        write: vi.fn((html: string) => {
+          writtenHtml += html;
+        }),
+        close: vi.fn(),
+      },
+      addEventListener: vi.fn(),
+    };
+    vi.spyOn(window, 'open').mockReturnValue(mockPopup as unknown as Window);
+
+    const blob = new Blob(['PK\x03\x04'], { type: 'application/zip' });
+    utils.downloadBlob?.(blob as Blob, 'dtr_batch_December_2026.zip');
+
+    expect(writtenHtml).toContain('ZIP DOCUMENT');
+    expect(writtenHtml).toContain('download="dtr_batch_December_2026.zip"');
+    expect(writtenHtml).toContain('Download ZIP');
+  });
+
+  it('falls back to one direct anchor download when popup is blocked and revokes object URL', async () => {
     vi.useFakeTimers();
     const utils = await loadExportUtils();
     expect(typeof utils.downloadBlob).toBe('function');
@@ -86,6 +191,7 @@ describe('shared browser export actions', () => {
     const revokeObjectURL = vi.fn();
     Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL });
     Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectURL });
+    vi.spyOn(window, 'open').mockReturnValue(null);
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
 
     const blob = new Blob(['content'], { type: 'text/plain' });

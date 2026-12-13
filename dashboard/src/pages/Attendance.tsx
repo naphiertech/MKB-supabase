@@ -30,7 +30,7 @@ import { getRidersLookup } from '../services/riders/riderService';
 import { AttendanceDetailsPanel } from '../components/attendance/AttendanceDetailsPanels';
 import { AttendanceCorrectionDrawer } from '../components/attendance/AttendanceCorrectionDrawer';
 import { AttendanceAuditHistoryDrawer } from '../components/attendance/AttendanceAuditHistoryDrawer';
-import { BulkDtrExportModal } from '../components/attendance/BulkDtrExportModal';
+import { BulkDtrExportDrawer } from '../components/attendance/BulkDtrExportDrawer';
 import { appToast } from '../hooks/useToast';
 import { exportAttendanceCsv, exportAttendancePdf } from '../lib/exports/attendanceExport';
 import type { EmploymentStatus } from '../services/types';
@@ -638,7 +638,7 @@ export function Attendance() {
         onViewHistory={handleOpenHistory}
       />
 
-      <BulkDtrExportModal
+      <BulkDtrExportDrawer
         open={dtrModalOpen}
         onClose={() => setDtrModalOpen(false)}
         riders={ridersList}
