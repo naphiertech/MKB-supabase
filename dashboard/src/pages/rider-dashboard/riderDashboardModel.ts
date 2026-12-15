@@ -269,3 +269,12 @@ export function deriveAttendanceAction(
         ? 'time-out'
         : 'time-in';
 }
+
+export function findMissingTimeOutLogs(
+  logs: DashboardAttendanceLog[],
+  todayDateStr: string = getLocalDateString(),
+): DashboardAttendanceLog[] {
+  return logs
+    .filter((log) => Boolean(log.date) && log.date < todayDateStr && Boolean(log.time_in) && !log.time_out)
+    .sort((a, b) => b.date.localeCompare(a.date));
+}

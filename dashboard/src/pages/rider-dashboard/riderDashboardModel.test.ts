@@ -4,6 +4,7 @@ import {
   deriveAttendanceAction,
   deriveDashboardStats,
   diffPretty,
+  findMissingTimeOutLogs,
   format12h,
   getLocalDateString,
   mapCachedDashboardPayloadToState,
@@ -215,6 +216,18 @@ describe('Rider Dashboard pure model characterization', () => {
       { name: 'Saturday', dateLabel: 'Aug 8', hours: 0, status: 'no_log' },
       { name: 'Sunday', dateLabel: 'Aug 9', hours: 8, status: 'present' },
     ]);
+  });
+
+  it('finds prior shifts missing time_out newest-first while excluding today, complete, and absent rows', () => {
+    const missing = findMissingTimeOutLogs([
+      { id: '1', rider_id: 'r1', date: '2026-12-10', time_in: '08:00', time_out: null, hours: 0, status: 'present' },
+      { id: '2', rider_id: 'r1', date: '2026-12-14', time_in: '13:48', time_out: null, hours: 0, status: 'late' },
+      { id: '3', rider_id: 'r1', date: '2026-12-15', time_in: '08:00', time_out: null, hours: 0, status: 'present' },
+      { id: '4', rider_id: 'r1', date: '2026-12-13', time_in: '08:00', time_out: '17:00', hours: 8, status: 'present' },
+      { id: '5', rider_id: 'r1', date: '2026-12-12', time_in: null, time_out: null, hours: 0, status: 'absent' },
+    ], '2026-12-15');
+
+    expect(missing.map((log) => log.date)).toEqual(['2026-12-14', '2026-12-10']);
   });
 
   it.each([

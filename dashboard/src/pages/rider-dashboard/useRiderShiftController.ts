@@ -399,17 +399,18 @@ export function useRiderShiftController({
     };
   }, [timeIn, timeOut, loading, locationLoading, hasVerifiedPosition, actualRiderId, restricted]);
 
-  // Android Native Foreground Service: Keep GPS tracking active when phone screen is locked
+  // Android Native Foreground Service: Keep GPS tracking active only during an open, unrestricted shift
   useEffect(() => {
-    if (timeIn && !timeOut && actualRiderId) {
+    if (loading || !actualRiderId) return;
+    if (timeIn && !timeOut && !restricted) {
       void startForegroundDutyTracking({
         riderId: actualRiderId,
         hubName: hubGeofence?.hub_name || zoneName || "Assigned Hub",
       });
-    } else if (timeOut) {
+    } else {
       void stopForegroundDutyTracking();
     }
-  }, [timeIn, timeOut, actualRiderId, hubGeofence?.hub_name, zoneName]);
+  }, [loading, restricted, timeIn, timeOut, actualRiderId, hubGeofence?.hub_name, zoneName]);
 
   async function openScan(next: 'time-in' | 'time-out') {
     if (attendanceWriteInFlightRef.current || cooldownActiveRef.current || cooldownSecondsRemaining > 0) return;

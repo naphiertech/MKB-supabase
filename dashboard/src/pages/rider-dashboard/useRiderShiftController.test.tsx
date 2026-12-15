@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   recordTimeIn: vi.fn(), recordTimeOut: vi.fn(), isAttendanceFinalized: vi.fn(),
   getMyHubAttendanceGeofence: vi.fn(),
   updateRiderStatus: vi.fn(), logRiderLocation: vi.fn(), updateCachedAttendanceState: vi.fn(),
+  startForegroundDutyTracking: vi.fn(), stopForegroundDutyTracking: vi.fn(),
   pushToast: vi.fn(), telemetryStart: vi.fn(),
 }));
 
@@ -39,6 +40,10 @@ vi.mock('../../services/monitoring/monitoringService', () => ({
 }));
 vi.mock('../../services/riders/riderCacheService', () => ({ updateCachedAttendanceState: mocks.updateCachedAttendanceState }));
 vi.mock('../../hooks/useToast', () => ({ pushToast: mocks.pushToast }));
+vi.mock('../../lib/foregroundTracking', () => ({
+  startForegroundDutyTracking: mocks.startForegroundDutyTracking,
+  stopForegroundDutyTracking: mocks.stopForegroundDutyTracking,
+}));
 vi.mock('../../lib/biometricTelemetry', () => ({
   BIOMETRIC_TIMING_NAMES: {
     userPerceivedTotal: (action: string) => `user-${action}`,
@@ -547,6 +552,27 @@ describe('useRiderShiftController characterization', () => {
     expect(latest!.cooldown.isActive).toBe(false);
     expect(latest!.cooldown.secondsRemaining).toBe(0);
     expect(latest!.cooldown.outsideAttempts).toBe(0);
+  });
+
+  it('stops foreground duty tracking when today has no open shift and starts it only while clocked in', async () => {
+    currentInput.attendance = { id: null, timeIn: null, timeOut: null };
+    await renderController();
+    expect(mocks.stopForegroundDutyTracking).toHaveBeenCalled();
+    expect(mocks.startForegroundDutyTracking).not.toHaveBeenCalled();
+
+    mocks.stopForegroundDutyTracking.mockClear();
+    currentInput.attendance = { id: 'attendance-current', timeIn: '08:00', timeOut: null };
+    await rerenderController();
+    expect(mocks.startForegroundDutyTracking).toHaveBeenCalledWith({
+      riderId: 'rider-1',
+      hubName: 'North Hub',
+    });
+    expect(mocks.stopForegroundDutyTracking).not.toHaveBeenCalled();
+
+    mocks.stopForegroundDutyTracking.mockClear();
+    currentInput.attendance = { id: 'attendance-current', timeIn: '08:00', timeOut: '17:00' };
+    await rerenderController();
+    expect(mocks.stopForegroundDutyTracking).toHaveBeenCalled();
   });
 
   it('resets outside attempt count when attendance succeeds', async () => {

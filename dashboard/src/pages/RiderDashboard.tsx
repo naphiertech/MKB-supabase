@@ -28,6 +28,7 @@ import { PayrollDetailsModal } from '../components/payroll/PayrollDetailsModal';
 import { AnimatePresence } from 'framer-motion';
 import {
   buildWeeklyBreakdown,
+  findMissingTimeOutLogs,
   format12h,
   getLocalDateString,
   nowHHMM,
@@ -258,6 +259,10 @@ export function RiderDashboard({ userId, riderId, restricted, onOpenParcels }: R
   const isClockWindowLocked =
     (action === 'time-in' || action === 'time-out')
     && Boolean(clockWindow?.status && !clockWindow.status.allowed);
+  const missingTimeOutLogs = findMissingTimeOutLogs(
+    monthAttendanceLogs,
+    getLocalDateString(today),
+  );
 
   return (
     <div className="p-4 md:p-6 lg:p-7 max-w-6xl mx-auto space-y-5">
@@ -271,6 +276,26 @@ export function RiderDashboard({ userId, riderId, restricted, onOpenParcels }: R
       {restricted && (
         <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           <span className="font-semibold">Restricted account.</span> You can sign in and review your profile, but attendance, operational GPS, workforce changes, offline replay, and payroll downloads are disabled until full access is restored.
+        </div>
+      )}
+
+      {missingTimeOutLogs.length > 0 && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
+          <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+          <div>
+            <span className="font-semibold">Missing Time Out on {missingTimeOutLogs[0].date}</span>
+            {missingTimeOutLogs.length > 1 && (
+              <span className="ml-1 font-mono text-xs text-amber-800">
+                (+{missingTimeOutLogs.length - 1} more)
+              </span>
+            )}
+            {' — '}
+            Your DTR hours for {missingTimeOutLogs.length === 1 ? 'that shift are' : 'those shifts are'} incomplete (0.0 hrs). Request an HR/Admin{' '}
+            <span className="font-semibold">Forgot Time Out</span> correction to finalize your record.
+          </div>
         </div>
       )}
 

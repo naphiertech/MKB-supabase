@@ -214,4 +214,29 @@ describe('RiderDashboard async request ownership', () => {
     expect(document.body.textContent).toContain('Ready to clock in?');
     expect(document.body.textContent).toContain('Assigned geofence geometry unavailable');
   });
+
+  it('shows a Missing Time Out notice only when a prior shift lacks time_out', async () => {
+    mocks.getRiderPayrollHistory.mockResolvedValue([]);
+    await renderPage();
+    expect(document.body.textContent).not.toContain('Missing Time Out on');
+
+    mocks.dashboardData = {
+      ...mocks.dashboardData,
+      monthAttendanceLogs: [
+        {
+          id: 'att-14',
+          rider_id: 'rider-1',
+          date: '2026-08-14',
+          time_in: '2026-08-14T13:48:00+08:00',
+          time_out: null,
+          hours: 0,
+          status: 'late',
+        },
+      ],
+    };
+
+    await renderPage();
+    expect(document.body.textContent).toContain('Missing Time Out on 2026-08-14');
+    expect(document.body.textContent).toContain('Forgot Time Out');
+  });
 });
