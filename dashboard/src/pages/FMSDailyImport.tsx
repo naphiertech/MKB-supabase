@@ -21,9 +21,14 @@ import {
   ChevronRight,
   Coins,
   XCircle,
+  Sparkles,
 } from 'lucide-react';
 import { appToast } from '../hooks/useToast';
 import { useHub } from '../context/HubContext';
+import {
+  findAutoMatchRiderId,
+  evaluateDriverMappings,
+} from '../lib/fmsDriverMapping';
 import {
   parseFmsFleetOverviewXlsx,
   FmsParseResult,
@@ -111,10 +116,12 @@ export function FMSDailyImport() {
   const [hubRiders, setHubRiders] = useState<Array<{ id: string; name: string; mkb_id: string; hub_id: string }>>([]);
   const [mappingDrafts, setMappingDrafts] = useState<Record<string, string>>({}); // driver_id -> rider_id
   const [rememberMapping, setRememberMapping] = useState<Record<string, boolean>>({});
+  const [autoMatchedDriverIds, setAutoMatchedDriverIds] = useState<Set<string>>(() => new Set());
+  const [isMismatchConfirmOpen, setIsMismatchConfirmOpen] = useState<boolean>(false);
 
   // Step 3 (Map Riders) Search, Filter, Pagination state
   const [mapSearch, setMapSearch] = useState<string>('');
-  const [mapFilter, setMapFilter] = useState<'all' | 'needs_mapping' | 'matched'>('all');
+  const [mapFilter, setMapFilter] = useState<'all' | 'needs_mapping' | 'matched' | 'issues'>('all');
   const [mapPage, setMapPage] = useState<number>(1);
   const mapPageSize = 25;
 
@@ -380,7 +387,18 @@ export function FMSDailyImport() {
   );
 
   // Save Rider Mappings
-  const handleSaveMappings = async () => {
+  const handleSaveMappings = async (allowMismatchOverride = false) => {
+    if (mappingEval.counts.duplicates > 0) {
+      appToast.error('Each external driver must map to a distinct Rider before continuing.');
+      return;
+    }
+
+    if (mappingEval.counts.mismatched > 0 && allowMismatchOverride !== true) {
+      setIsMismatchConfirmOpen(true);
+      return;
+    }
+
+    setIsMismatchConfirmOpen(false);
     try {
       const entries = Object.entries(mappingDrafts);
       for (const [driverId, riderId] of entries) {
@@ -432,6 +450,10 @@ export function FMSDailyImport() {
         setBusinessDate(batch.business_date);
         setTargetHubId(batch.hub_id);
         setUrlBatchId(batch.id);
+        setMappingDrafts({});
+        setAutoMatchedDriverIds(new Set());
+        setIsMismatchConfirmOpen(false);
+        setMapFilter('all');
 
         // Load batch observations and enrich attendance & OCC
         const obsList = await getFmsBatchObservations(batch.id, batch.business_date);
@@ -485,6 +507,9 @@ export function FMSDailyImport() {
     setObservations([]);
     setClassifications({});
     setMappingDrafts({});
+    setAutoMatchedDriverIds(new Set());
+    setIsMismatchConfirmOpen(false);
+    setMapFilter('all');
     setUrlBatchId(null);
     setCurrentStep(1);
   };
@@ -654,6 +679,40 @@ export function FMSDailyImport() {
     }));
   }, [parseResult, observations, mappings]);
 
+  // Auto-match unmapped drivers when their normalized name identically matches a unique active Hub Rider
+  useEffect(() => {
+    if (currentStep !== 3 || isReadOnly || driverMappingRows.length === 0 || hubRiders.length === 0) {
+      return;
+    }
+
+    const additions: Record<string, string> = {};
+    const matchedIds: string[] = [];
+
+    driverMappingRows.forEach((row) => {
+      if (row.rider_id) return;
+      if (Object.prototype.hasOwnProperty.call(mappingDrafts, row.external_driver_id)) return;
+      const autoMatchId = findAutoMatchRiderId(row.external_driver_name, hubRiders);
+      if (autoMatchId) {
+        additions[row.external_driver_id] = autoMatchId;
+        matchedIds.push(row.external_driver_id);
+      }
+    });
+
+    if (matchedIds.length > 0) {
+      setMappingDrafts((prev) => ({ ...prev, ...additions }));
+      setAutoMatchedDriverIds((prev) => {
+        const next = new Set(prev);
+        matchedIds.forEach((id) => next.add(id));
+        return next;
+      });
+    }
+  }, [currentStep, isReadOnly, driverMappingRows, hubRiders, mappingDrafts]);
+
+  const mappingEval = useMemo(
+    () => evaluateDriverMappings(driverMappingRows, mappingDrafts, hubRiders, autoMatchedDriverIds),
+    [driverMappingRows, mappingDrafts, hubRiders, autoMatchedDriverIds],
+  );
+
   const dateGroupedBatches = useMemo(() => {
     return groupBatchesByDate(recentBatches);
   }, [recentBatches]);
@@ -666,14 +725,14 @@ export function FMSDailyImport() {
       exit="exit"
       className="dashboard-page space-y-5 font-sans"
     >
-      {/* Informational Header Card & Filters */}
-      <div className="bg-white border border-border rounded-xl p-4 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-start gap-3">
+      {/* Informational Header Card & Operational Scope */}
+      <div className="bg-white border border-border rounded-xl p-4 sm:p-5 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex items-start gap-3.5">
           <div className="p-2.5 rounded-xl bg-accent border border-primary/20 text-primary shrink-0 mt-0.5">
             <Upload className="w-5 h-5" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-bold text-foreground">Parcel Data Import</h2>
               <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-accent text-primary border border-primary/20">
                 Assisted Workflow
@@ -684,21 +743,35 @@ export function FMSDailyImport() {
                 </span>
               )}
             </div>
-            <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+            <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
               Import and review daily delivery data before applying it to Rider parcel records.
             </p>
           </div>
         </div>
 
-        {/* Action Controls & Filters */}
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0 self-end md:self-auto">
-          <div className="flex items-center gap-1.5 bg-panel-bg px-2.5 py-1.5 rounded-lg border border-border">
-            <Building2 className="w-3.5 h-3.5 text-muted-foreground" />
+        {/* Labeled Target Hub & Business Date Controls */}
+        <div className="flex flex-wrap items-end gap-3 shrink-0">
+          <div className="flex flex-col gap-1 min-w-[200px]">
+            <label
+              htmlFor="fms-target-hub"
+              className="flex items-center gap-1.5 text-[10px] font-mono font-semibold uppercase tracking-wider text-muted-foreground"
+            >
+              <Building2 className="w-3 h-3 text-primary" />
+              <span>Target Hub</span>
+              {(currentStep > 1 || Boolean(activeBatch)) && (
+                <Lock className="w-2.5 h-2.5 text-muted-foreground/70" aria-label="Locked after batch selection" />
+              )}
+            </label>
             <select
+              id="fms-target-hub"
               value={effectiveHubId}
-              onChange={(e) => setTargetHubId(e.target.value)}
+              onChange={(e) => {
+                setTargetHubId(e.target.value);
+                setMappingDrafts({});
+                setAutoMatchedDriverIds(new Set());
+              }}
               disabled={currentStep > 1 || Boolean(activeBatch)}
-              className="bg-transparent text-xs font-medium text-foreground focus:outline-none cursor-pointer disabled:cursor-not-allowed"
+              className="h-9 px-3 rounded-lg border border-border bg-panel-bg/60 hover:bg-white text-xs font-medium text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 cursor-pointer disabled:cursor-not-allowed disabled:opacity-70 transition-colors"
             >
               {hubs.map((h) => (
                 <option key={h.id} value={h.id}>
@@ -708,21 +781,31 @@ export function FMSDailyImport() {
             </select>
           </div>
 
-          <div className="flex items-center gap-1.5 bg-panel-bg px-2.5 py-1.5 rounded-lg border border-border">
-            <Calendar className="w-3.5 h-3.5 text-muted-foreground" />
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="fms-business-date"
+              className="flex items-center gap-1.5 text-[10px] font-mono font-semibold uppercase tracking-wider text-muted-foreground"
+            >
+              <Calendar className="w-3 h-3 text-primary" />
+              <span>Business Date</span>
+              {(currentStep > 1 || Boolean(activeBatch)) && (
+                <Lock className="w-2.5 h-2.5 text-muted-foreground/70" aria-label="Locked after batch selection" />
+              )}
+            </label>
             <input
+              id="fms-business-date"
               type="date"
               value={effectiveBusinessDate}
               onChange={(e) => setBusinessDate(e.target.value)}
               disabled={currentStep > 1 || Boolean(activeBatch)}
-              className="bg-transparent text-xs font-medium text-foreground focus:outline-none cursor-pointer disabled:cursor-not-allowed"
+              className="h-9 px-3 rounded-lg border border-border bg-panel-bg/60 hover:bg-white text-xs font-mono font-medium text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 cursor-pointer disabled:cursor-not-allowed disabled:opacity-70 transition-colors"
             />
           </div>
         </div>
       </div>
 
       {/* Compact Workflow Progress Bar */}
-      <div className="flex items-center justify-between overflow-x-auto py-2 px-3.5 bg-white border border-border rounded-xl shadow-xs text-xs font-medium gap-1">
+      <div className="flex items-center justify-between overflow-x-auto py-2.5 px-3.5 bg-white border border-border rounded-xl shadow-xs text-xs font-medium gap-1.5">
         {[
           { num: 1, label: 'Upload' },
           { num: 2, label: 'Validate' },
@@ -738,35 +821,37 @@ export function FMSDailyImport() {
           const isCompleted = s.num < currentStep && isAccessible;
 
           return (
-            <div key={s.num} className="flex items-center gap-1.5 shrink-0">
+            <div key={s.num} className={`flex items-center gap-1.5 ${idx < arr.length - 1 ? 'flex-1 min-w-fit' : 'shrink-0'}`}>
               <button
                 type="button"
                 disabled={!isAccessible}
                 onClick={() => setCurrentStep(s.num)}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap ${
                   currentStep === s.num
-                    ? 'bg-primary text-primary-foreground font-semibold shadow-xs'
+                    ? 'bg-primary text-primary-foreground font-semibold shadow-xs cursor-pointer'
                     : isCompleted
-                    ? 'text-foreground hover:bg-muted font-medium'
+                    ? 'text-foreground hover:bg-panel-bg font-medium cursor-pointer'
                     : isAccessible
-                    ? 'text-muted-foreground hover:bg-muted font-medium'
+                    ? 'text-muted-foreground hover:bg-panel-bg hover:text-foreground font-medium cursor-pointer'
                     : 'text-muted-foreground/40 cursor-not-allowed'
                 }`}
               >
                 <span
-                  className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] ${
+                  className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] shrink-0 ${
                     currentStep === s.num
                       ? 'bg-white/20 text-white font-bold'
                       : isCompleted
                       ? 'bg-emerald-100 text-emerald-700 font-bold'
-                      : 'bg-muted text-muted-foreground'
+                      : 'bg-panel-bg border border-border text-muted-foreground'
                   }`}
                 >
                   {isCompleted ? '✓' : s.num}
                 </span>
                 <span>{s.label}</span>
               </button>
-              {idx < arr.length - 1 && <span className="text-muted-foreground/30 select-none text-[10px]">→</span>}
+              {idx < arr.length - 1 && (
+                <div className="hidden md:block flex-1 h-px bg-border/80 min-w-3" aria-hidden="true" />
+              )}
             </div>
           );
         })}
@@ -871,11 +956,33 @@ export function FMSDailyImport() {
 
           {/* Main Upload Card */}
           <div className="bg-white border border-border rounded-xl p-6 shadow-xs space-y-4">
-            <div>
-              <h3 className="text-sm font-bold text-foreground">Import Delivery File</h3>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Upload an XLSX delivery summary exported for the selected business date.
-              </p>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-foreground">Import Delivery File</h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Upload an XLSX delivery summary exported for the selected business date.
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 self-start sm:self-auto px-2.5 py-1 rounded-md bg-panel-bg border border-border text-[11px] font-medium text-muted-foreground">
+                <span>{currentHub?.name || 'Select Hub'}</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono text-foreground">{effectiveBusinessDate}</span>
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              <div className="flex items-center gap-2.5 rounded-lg border border-border bg-panel-bg/60 px-3 py-2">
+                <span className="w-5 h-5 rounded-full bg-accent text-primary font-mono font-bold text-[11px] flex items-center justify-center shrink-0">1</span>
+                <span className="text-muted-foreground">Pick <strong className="text-foreground font-semibold">Target Hub & Date</strong> above</span>
+              </div>
+              <div className="flex items-center gap-2.5 rounded-lg border border-border bg-panel-bg/60 px-3 py-2">
+                <span className="w-5 h-5 rounded-full bg-accent text-primary font-mono font-bold text-[11px] flex items-center justify-center shrink-0">2</span>
+                <span className="text-muted-foreground">Drop <strong className="text-foreground font-semibold">SPX Fleet XLSX</strong> file</span>
+              </div>
+              <div className="flex items-center gap-2.5 rounded-lg border border-border bg-panel-bg/60 px-3 py-2">
+                <span className="w-5 h-5 rounded-full bg-accent text-primary font-mono font-bold text-[11px] flex items-center justify-center shrink-0">3</span>
+                <span className="text-muted-foreground"><strong className="text-foreground font-semibold">Auto-match</strong> names & confirm</span>
+              </div>
             </div>
 
             {/* Dropzone Container */}
@@ -1227,21 +1334,19 @@ export function FMSDailyImport() {
       {/* STEP 3: MAP RIDERS */}
       {currentStep === 3 && (parseResult || activeBatch) && (() => {
         const allMapRows = driverMappingRows;
-        const unmappedRowsCount = allMapRows.filter((r) => {
-          const currentSelection = mappingDrafts[r.external_driver_id] || r.rider_id || '';
-          return !currentSelection;
-        }).length;
-        const matchedRowsCount = allMapRows.length - unmappedRowsCount;
+        const { counts, byDriverId } = mappingEval;
 
         const filteredMapRows = allMapRows.filter((row) => {
-          const currentSelection = mappingDrafts[row.external_driver_id] || row.rider_id || '';
-          const isMatched = Boolean(currentSelection);
+          const evalRow = byDriverId[row.external_driver_id];
+          const status = evalRow?.status ?? 'unmapped';
 
-          if (mapFilter === 'needs_mapping' && isMatched) return false;
-          if (mapFilter === 'matched' && !isMatched) return false;
+          if (mapFilter === 'needs_mapping' && status !== 'unmapped') return false;
+          if (mapFilter === 'matched' && status !== 'matched' && status !== 'auto_matched') return false;
+          if (mapFilter === 'issues' && status !== 'mismatch' && status !== 'duplicate') return false;
 
           if (mapSearch.trim()) {
             const q = mapSearch.toLowerCase();
+            const currentSelection = evalRow?.effectiveRiderId ?? '';
             const matchedRider = hubRiders.find((r) => r.id === currentSelection);
             const matchesDriverId = row.external_driver_id.toLowerCase().includes(q);
             const matchesDriverName = row.external_driver_name.toLowerCase().includes(q);
@@ -1266,21 +1371,49 @@ export function FMSDailyImport() {
                 <div>
                   <h3 className="text-sm font-bold text-foreground">Map External Drivers</h3>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Match each external driver identifier to their MKBRiderTrack account. Saved mappings are remembered automatically.
+                    Identical Hub Rider names are auto-matched automatically. Review any warnings before saving.
                   </p>
                 </div>
-                <div className="flex items-center gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="px-2.5 py-1 rounded-md bg-panel-bg border border-border text-muted-foreground">
-                    Total: <strong className="text-foreground">{allMapRows.length}</strong>
+                    Total: <strong className="text-foreground">{counts.total}</strong>
                   </span>
                   <span className="px-2.5 py-1 rounded-md bg-amber-50 border border-amber-200 text-amber-800">
-                    Needs Mapping: <strong className="text-amber-900">{unmappedRowsCount}</strong>
+                    Needs Mapping: <strong className="text-amber-900">{counts.needsMapping}</strong>
                   </span>
                   <span className="px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800">
-                    Matched: <strong className="text-emerald-900">{matchedRowsCount}</strong>
+                    Matched: <strong className="text-emerald-900">{counts.matched}</strong>
                   </span>
+                  {counts.mismatched > 0 && (
+                    <span className="px-2.5 py-1 rounded-md bg-rose-50 border border-rose-200 text-rose-800">
+                      Mismatched: <strong className="text-rose-900">{counts.mismatched}</strong>
+                    </span>
+                  )}
+                  {counts.duplicates > 0 && (
+                    <span className="px-2.5 py-1 rounded-md bg-rose-50 border border-rose-200 text-rose-800">
+                      Duplicates: <strong className="text-rose-900">{counts.duplicates}</strong>
+                    </span>
+                  )}
                 </div>
               </div>
+
+              {counts.issues > 0 && (
+                <div className="flex items-start gap-2.5 p-3 rounded-lg border border-rose-200 bg-rose-50 text-xs text-rose-900">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    {counts.duplicates > 0 && (
+                      <p className="font-medium">
+                        Duplicate Rider assignment detected ({counts.duplicates} rows): each external driver must map to a distinct Rider before continuing.
+                      </p>
+                    )}
+                    {counts.mismatched > 0 && (
+                      <p>
+                        <strong className="font-semibold">{counts.mismatched}</strong> driver {counts.mismatched === 1 ? 'name does' : 'names do'} not match the selected MKBRiderTrack Rider. Fix the selection or confirm override on save.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Search & Filter Bar */}
               <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 border-t border-border">
@@ -1298,12 +1431,13 @@ export function FMSDailyImport() {
                   />
                 </div>
 
-                <div className="flex items-center gap-1.5 self-start sm:self-auto">
+                <div className="flex flex-wrap items-center gap-1.5 self-start sm:self-auto">
                   {(
                     [
-                      ['all', `All (${allMapRows.length})`],
-                      ['needs_mapping', `Needs Mapping (${unmappedRowsCount})`],
-                      ['matched', `Matched (${matchedRowsCount})`],
+                      ['all', `All (${counts.total})`],
+                      ['needs_mapping', `Needs Mapping (${counts.needsMapping})`],
+                      ['matched', `Matched (${counts.matched})`],
+                      ...(counts.issues > 0 ? [['issues', `Issues (${counts.issues})`] as const] : []),
                     ] as const
                   ).map(([tabKey, tabLabel]) => (
                     <button
@@ -1313,9 +1447,13 @@ export function FMSDailyImport() {
                         setMapFilter(tabKey);
                         setMapPage(1);
                       }}
-                      className={`px-3 py-1 rounded-lg text-xs font-semibold transition ${
+                      className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
                         mapFilter === tabKey
-                          ? 'bg-primary text-primary-foreground shadow-xs'
+                          ? tabKey === 'issues'
+                            ? 'bg-rose-600 text-white shadow-xs'
+                            : 'bg-primary text-primary-foreground shadow-xs'
+                          : tabKey === 'issues'
+                          ? 'bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100'
                           : 'bg-panel-bg border border-border text-muted-foreground hover:text-foreground'
                       }`}
                     >
@@ -1346,24 +1484,48 @@ export function FMSDailyImport() {
                       </tr>
                     ) : (
                       displayedMapRows.map((row) => {
-                        const currentSelection = mappingDrafts[row.external_driver_id] || row.rider_id || '';
-                        const isMatched = Boolean(currentSelection);
+                        const evalRow = byDriverId[row.external_driver_id];
+                        const currentSelection = evalRow?.effectiveRiderId ?? '';
+                        const status = evalRow?.status ?? 'unmapped';
+                        const hasIssue = status === 'mismatch' || status === 'duplicate';
 
                         return (
-                          <tr key={row.external_driver_id} className="hover:bg-muted/10">
+                          <tr
+                            key={row.external_driver_id}
+                            className={
+                              hasIssue
+                                ? 'bg-rose-50/40 hover:bg-rose-50/60'
+                                : status === 'auto_matched'
+                                ? 'bg-emerald-50/25 hover:bg-emerald-50/45'
+                                : 'hover:bg-muted/10'
+                            }
+                          >
                             <td className="py-2.5 px-3 font-semibold text-foreground">{row.external_driver_name}</td>
                             <td className="py-2.5 px-3 font-mono text-muted-foreground">{row.external_driver_id}</td>
                             <td className="py-2.5 px-3">
                               <select
                                 value={currentSelection}
                                 disabled={isReadOnly}
-                                onChange={(e) =>
+                                onChange={(e) => {
+                                  const nextValue = e.target.value;
                                   setMappingDrafts((prev) => ({
                                     ...prev,
-                                    [row.external_driver_id]: e.target.value,
-                                  }))
-                                }
-                                className="w-full max-w-xs bg-white border border-border rounded-md px-2.5 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-primary disabled:opacity-50"
+                                    [row.external_driver_id]: nextValue,
+                                  }));
+                                  setAutoMatchedDriverIds((prev) => {
+                                    if (!prev.has(row.external_driver_id)) return prev;
+                                    const next = new Set(prev);
+                                    next.delete(row.external_driver_id);
+                                    return next;
+                                  });
+                                }}
+                                className={`w-full max-w-xs bg-white border rounded-md px-2.5 py-1.5 text-xs focus:outline-none focus:ring-1 disabled:opacity-50 ${
+                                  hasIssue
+                                    ? 'border-rose-300 focus:border-rose-500 focus:ring-rose-500/20'
+                                    : status === 'auto_matched'
+                                    ? 'border-emerald-300 focus:border-emerald-500 focus:ring-emerald-500/20'
+                                    : 'border-border focus:ring-primary'
+                                }`}
                               >
                                 <option value="">-- Select Hub Rider --</option>
                                 {hubRiders.map((r) => (
@@ -1372,14 +1534,39 @@ export function FMSDailyImport() {
                                   </option>
                                 ))}
                               </select>
+                              {status === 'mismatch' && (
+                                <p className="mt-1 text-[11px] text-rose-700 font-medium">
+                                  Selected Rider name differs from Excel driver name.
+                                </p>
+                              )}
+                              {status === 'duplicate' && (
+                                <p className="mt-1 text-[11px] text-rose-700 font-medium">
+                                  Rider already assigned to another driver in this import.
+                                </p>
+                              )}
                             </td>
                             <td className="py-2.5 px-3 text-center">
-                              {isMatched ? (
-                                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800">
+                              {status === 'matched' ? (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800">
                                   Matched
                                 </span>
+                              ) : status === 'auto_matched' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                  <Sparkles className="w-2.5 h-2.5" />
+                                  Auto-Matched
+                                </span>
+                              ) : status === 'mismatch' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-100 text-rose-800 border border-rose-200">
+                                  <AlertTriangle className="w-2.5 h-2.5" />
+                                  Name Mismatch
+                                </span>
+                              ) : status === 'duplicate' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-100 text-rose-800 border border-rose-200">
+                                  <AlertTriangle className="w-2.5 h-2.5" />
+                                  Duplicate Rider
+                                </span>
                               ) : (
-                                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800">
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800">
                                   Needs Mapping
                                 </span>
                               )}
@@ -1446,7 +1633,7 @@ export function FMSDailyImport() {
             <div className="flex justify-between items-center">
               <button
                 onClick={() => setCurrentStep(2)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 border border-border bg-white rounded-lg text-xs font-medium hover:bg-muted"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 border border-border bg-white rounded-lg text-xs font-medium hover:bg-muted cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Back to Validation
@@ -1456,7 +1643,7 @@ export function FMSDailyImport() {
                   <button
                     type="button"
                     onClick={() => setIsCancelModalOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-rose-200 text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg text-xs font-semibold transition"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-rose-200 text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg text-xs font-semibold transition cursor-pointer"
                   >
                     <XCircle className="w-3.5 h-3.5" />
                     Cancel Import
@@ -1465,15 +1652,18 @@ export function FMSDailyImport() {
                 {isReadOnly ? (
                   <button
                     onClick={() => setCurrentStep(4)}
-                    className="inline-flex items-center gap-1.5 bg-primary text-primary-foreground px-4 py-1.5 rounded-lg text-xs font-semibold hover:bg-primary/90 shadow-xs"
+                    className="inline-flex items-center gap-1.5 bg-primary text-primary-foreground px-4 py-1.5 rounded-lg text-xs font-semibold hover:bg-primary/90 shadow-xs cursor-pointer"
                   >
                     Continue to Classify
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 ) : (
                   <button
-                    onClick={handleSaveMappings}
-                    className="inline-flex items-center gap-1.5 bg-primary text-primary-foreground px-4 py-1.5 rounded-lg text-xs font-semibold hover:bg-primary/90 shadow-xs"
+                    type="button"
+                    disabled={counts.duplicates > 0}
+                    title={counts.duplicates > 0 ? 'Resolve duplicate Rider assignments before saving' : undefined}
+                    onClick={() => void handleSaveMappings(false)}
+                    className="inline-flex items-center gap-1.5 bg-primary text-primary-foreground px-4 py-1.5 rounded-lg text-xs font-semibold hover:bg-primary/90 shadow-xs disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                   >
                     Save Mappings & Continue
                     <ArrowRight className="w-3.5 h-3.5" />
@@ -2098,6 +2288,61 @@ export function FMSDailyImport() {
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-rose-600 text-white rounded-lg hover:bg-rose-700 disabled:opacity-50"
               >
                 {isCancelling ? 'Cancelling...' : 'Yes, Cancel Import'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Driver Name Mismatch Override Confirmation Modal */}
+      {isMismatchConfirmOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="fms-mismatch-confirm-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4"
+        >
+          <div className="bg-white border border-border rounded-xl shadow-lg max-w-lg w-full p-5 space-y-4">
+            <div className="flex items-center gap-2.5 text-rose-600">
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <h3 id="fms-mismatch-confirm-title" className="text-sm font-bold text-foreground">
+                Confirm driver name mismatch?
+              </h3>
+            </div>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              The following Excel driver {mappingEval.mismatchedRows.length === 1 ? 'name does' : 'names do'} not match the selected MKBRiderTrack Rider. Verify this is intentional (such as an external nickname or spelling difference) before saving:
+            </p>
+            <div className="max-h-48 overflow-y-auto rounded-lg border border-rose-200 bg-rose-50/60 divide-y divide-rose-200/70">
+              {mappingEval.mismatchedRows.map((row) => (
+                <div key={row.external_driver_id} className="px-3 py-2 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                  <div>
+                    <span className="font-semibold text-foreground">{row.external_driver_name}</span>
+                    <span className="ml-1.5 font-mono text-[11px] text-muted-foreground">({row.external_driver_id})</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-rose-800 font-medium">
+                    <ArrowRight className="w-3 h-3 shrink-0" />
+                    <span>
+                      {row.selectedRiderName}
+                      {row.selectedRiderMkbId ? ` (${row.selectedRiderMkbId})` : ''}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end items-center gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setIsMismatchConfirmOpen(false)}
+                className="px-3.5 py-1.5 text-xs font-medium border border-border rounded-lg hover:bg-muted text-foreground cursor-pointer"
+              >
+                Go Back & Fix
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSaveMappings(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-rose-600 text-white rounded-lg hover:bg-rose-700 cursor-pointer"
+              >
+                Save Anyway (Override)
               </button>
             </div>
           </div>
