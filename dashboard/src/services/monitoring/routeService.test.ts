@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getAvailableRouteDatesForRider, getRouteForRider } from './routeService';
+import {
+  getAvailableRouteDatesForRider,
+  getRouteForRider,
+  sanitizeRoutePoints,
+} from './routeService';
 import { supabase } from '../../lib/supabaseClient';
 
 const supabaseMocks = vi.hoisted(() => ({
@@ -74,5 +78,56 @@ describe('routeService historical trail dates', () => {
       { lat: 6.91, lng: 122.05, speed: 15, timestamp: '2026-12-14T09:00:00+08:00' },
       { lat: 6.92, lng: 122.06, speed: 20, timestamp: '2026-12-14T09:05:00+08:00' },
     ]);
+  });
+
+  describe('sanitizeRoutePoints outlier and jitter filtering', () => {
+    it('drops impossible-speed ocean teleport spikes while keeping valid road travel', () => {
+      const cleaned = sanitizeRoutePoints([
+        { lat: 6.9134, lng: 122.0588, speed: 0, timestamp: '2026-12-14T13:50:00+08:00' },
+        // ~1.5 km into the ocean in 10 seconds (~540 km/h) -> dropped
+        { lat: 6.9000, lng: 122.0588, speed: 0, timestamp: '2026-12-14T13:50:10+08:00' },
+        // Legitimate 1.0 km travel over 120 seconds (30 km/h) -> kept
+        { lat: 6.9224, lng: 122.0588, speed: 30, timestamp: '2026-12-14T13:52:10+08:00' },
+      ]);
+
+      expect(cleaned.map((p) => p.lat)).toEqual([6.9134, 6.9224]);
+    });
+
+    it('drops an isolated cold-start leading teleport spike before a valid trail', () => {
+      const cleaned = sanitizeRoutePoints([
+        // Cold-start ocean glitch 1.5 km away just seconds before valid cluster
+        { lat: 6.9000, lng: 122.0588, speed: 0, timestamp: '2026-12-14T13:50:00+08:00' },
+        { lat: 6.9134, lng: 122.0588, speed: 12, timestamp: '2026-12-14T13:50:05+08:00' },
+        { lat: 6.9139, lng: 122.0590, speed: 18, timestamp: '2026-12-14T13:50:20+08:00' },
+      ]);
+
+      expect(cleaned.map((p) => p.lat)).toEqual([6.9134, 6.9139]);
+    });
+
+    it('drops slower starburst bounce-back spikes that return to the anchor point', () => {
+      const cleaned = sanitizeRoutePoints([
+        { lat: 6.9134, lng: 122.0588, speed: 0, timestamp: '2026-12-14T14:00:00+08:00' },
+        // 800m jump over 60s (~48 km/h) that snaps straight back
+        { lat: 6.9062, lng: 122.0588, speed: 0, timestamp: '2026-12-14T14:01:00+08:00' },
+        { lat: 6.91345, lng: 122.05885, speed: 0, timestamp: '2026-12-14T14:02:00+08:00' },
+      ]);
+
+      expect(cleaned).toHaveLength(2);
+      expect(cleaned[0].lat).toBe(6.9134);
+      expect(cleaned[1].lat).toBe(6.91345);
+    });
+
+    it('collapses sub-12m stationary jitter while preserving first and last timestamps', () => {
+      const cleaned = sanitizeRoutePoints([
+        { lat: 6.9134, lng: 122.0588, speed: 0, timestamp: '2026-12-14T14:00:00+08:00' },
+        { lat: 6.91342, lng: 122.05882, speed: 0, timestamp: '2026-12-14T14:05:00+08:00' },
+        { lat: 6.91341, lng: 122.05879, speed: 0, timestamp: '2026-12-14T14:10:00+08:00' },
+        { lat: 6.91343, lng: 122.05881, speed: 0, timestamp: '2026-12-14T15:00:00+08:00' },
+      ]);
+
+      expect(cleaned).toHaveLength(2);
+      expect(cleaned[0].timestamp).toBe('2026-12-14T14:00:00+08:00');
+      expect(cleaned[1].timestamp).toBe('2026-12-14T15:00:00+08:00');
+    });
   });
 });

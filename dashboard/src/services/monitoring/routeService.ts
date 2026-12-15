@@ -27,6 +27,89 @@ interface DbRiderLocationRow {
 
 const ROUTE_PAGE_SIZE = 1000;
 const MAX_ROUTE_LOOKBACK_PAGES = 10;
+const MAX_REASONABLE_SPEED_KPH = 120;
+const MIN_TELEPORT_DISTANCE_M = 120;
+const SPIKE_BOUNCE_DISTANCE_M = 150;
+const SPIKE_RETURN_RATIO = 0.35;
+const JITTER_DEADBAND_M = 12;
+
+function isValidRouteCoordinate(point: RoutePoint): boolean {
+  return (
+    Number.isFinite(point.lat)
+    && Number.isFinite(point.lng)
+    && (point.lat !== 0 || point.lng !== 0)
+    && Math.abs(point.lat) <= 90
+    && Math.abs(point.lng) <= 180
+  );
+}
+
+function isTeleportJump(a: RoutePoint, b: RoutePoint): boolean {
+  const distanceM = haversine(a.lat, a.lng, b.lat, b.lng);
+  if (distanceM <= MIN_TELEPORT_DISTANCE_M) return false;
+  const aMs = Date.parse(a.timestamp);
+  const bMs = Date.parse(b.timestamp);
+  if (!Number.isFinite(aMs) || !Number.isFinite(bMs)) return false;
+  const dtSec = Math.max(1, Math.abs(bMs - aMs) / 1000);
+  return (distanceM / dtSec) * 3.6 > MAX_REASONABLE_SPEED_KPH;
+}
+
+export function sanitizeRoutePoints(rawPoints: RoutePoint[]): RoutePoint[] {
+  let candidates = rawPoints.filter(isValidRouteCoordinate);
+  if (candidates.length <= 1) return candidates;
+
+  if (
+    candidates.length >= 3
+    && isTeleportJump(candidates[0], candidates[1])
+    && isTeleportJump(candidates[0], candidates[2])
+    && !isTeleportJump(candidates[1], candidates[2])
+  ) {
+    candidates = candidates.slice(1);
+  }
+
+  const speedFiltered: RoutePoint[] = [candidates[0]];
+  for (let i = 1; i < candidates.length; i += 1) {
+    const prev = speedFiltered[speedFiltered.length - 1];
+    if (!isTeleportJump(prev, candidates[i])) {
+      speedFiltered.push(candidates[i]);
+    }
+  }
+
+  let bounceFiltered = speedFiltered;
+  for (let pass = 0; pass < 2; pass += 1) {
+    if (bounceFiltered.length < 3) break;
+    const next: RoutePoint[] = [bounceFiltered[0]];
+    for (let i = 1; i < bounceFiltered.length - 1; i += 1) {
+      const prev = next[next.length - 1];
+      const curr = bounceFiltered[i];
+      const upcoming = bounceFiltered[i + 1];
+      const distAB = haversine(prev.lat, prev.lng, curr.lat, curr.lng);
+      const distBC = haversine(curr.lat, curr.lng, upcoming.lat, upcoming.lng);
+      const distAC = haversine(prev.lat, prev.lng, upcoming.lat, upcoming.lng);
+      if (
+        distAB > SPIKE_BOUNCE_DISTANCE_M
+        && distBC > SPIKE_BOUNCE_DISTANCE_M
+        && distAC < Math.min(distAB, distBC) * SPIKE_RETURN_RATIO
+      ) {
+        continue;
+      }
+      next.push(curr);
+    }
+    next.push(bounceFiltered[bounceFiltered.length - 1]);
+    bounceFiltered = next;
+  }
+
+  if (bounceFiltered.length <= 2) return bounceFiltered;
+
+  const deduped: RoutePoint[] = [bounceFiltered[0]];
+  for (let i = 1; i < bounceFiltered.length - 1; i += 1) {
+    const lastKept = deduped[deduped.length - 1];
+    if (haversine(lastKept.lat, lastKept.lng, bounceFiltered[i].lat, bounceFiltered[i].lng) >= JITTER_DEADBAND_M) {
+      deduped.push(bounceFiltered[i]);
+    }
+  }
+  deduped.push(bounceFiltered[bounceFiltered.length - 1]);
+  return deduped;
+}
 
 export function formatManilaDateKey(value: string | Date): string | null {
   const parsed = value instanceof Date ? value : new Date(value);
@@ -99,12 +182,14 @@ export const getRouteForRider = async (
   }
 
   // Map recorded_at to the timestamp field required by frontend components
-  return (data || []).map((row: DbRiderLocationRow) => ({
-    lat: row.lat,
-    lng: row.lng,
-    speed: row.speed || 0,
-    timestamp: row.recorded_at
-  }));
+  return sanitizeRoutePoints(
+    (data || []).map((row: DbRiderLocationRow) => ({
+      lat: row.lat,
+      lng: row.lng,
+      speed: row.speed || 0,
+      timestamp: row.recorded_at
+    })),
+  );
 };
 
 export const computeRouteStats = (
