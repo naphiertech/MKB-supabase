@@ -25,13 +25,8 @@ import {
   loadFaceModels,
   getDescriptorFromUrl,
   extractEnrollmentFaceDescriptor,
-  preloadBiometrics,
 } from "../../lib/faceAi";
-import {
-  biometricPreloadPriority,
-  scheduleBiometricPreload,
-  waitForBrowserIdle,
-} from "../../lib/biometricPreloadScheduler";
+import { biometricPreloadPriority } from "../../lib/biometricPreloadScheduler";
 import { FaceCaptureModal } from "./FaceCaptureModal";
 import {
   type EditableRole,
@@ -341,17 +336,18 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
 
   useEffect(() => {
     if (!isRider) return;
-    return scheduleBiometricPreload(async () => {
-      if (!biometricPreloadPriority.canContinueBackground()) return;
-      try {
-        await preloadBiometrics({
-          beforeStage: () => waitForBrowserIdle(),
-          canContinue: biometricPreloadPriority.canContinueBackground,
-        });
-      } catch (err) {
-        console.warn("[Admin UserForm] Background biometric preload failed:", err);
-      }
-    });
+    let active = true;
+    void ensureScriptsLoaded()
+      .then((scriptsReady) => {
+        if (!active || !scriptsReady) return;
+        return loadFaceModels();
+      })
+      .catch((err) => {
+        console.warn("[Admin UserForm] Background face model preload failed:", err);
+      });
+    return () => {
+      active = false;
+    };
   }, [isRider]);
   const riderZones = useMemo(
     () => filterZonesForRiderHub(zones, form.hubId, form.zoneId),
@@ -1380,6 +1376,7 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
                         reader.onload = async () => {
                           const result = reader.result;
                           if (typeof result !== "string") {
+                            biometricPreloadPriority.releaseForeground?.();
                             setProcessingBiometrics(false);
                             return;
                           }
@@ -1448,10 +1445,12 @@ export function UserForm({ user, defaultRole, zones, hubs, onClose, onSaved }: U
                             });
                             clearFaceEnrollment(msg);
                           } finally {
+                            biometricPreloadPriority.releaseForeground?.();
                             setProcessingBiometrics(false);
                           }
                         };
                         reader.onerror = () => {
+                          biometricPreloadPriority.releaseForeground?.();
                           setProcessingBiometrics(false);
                           pushToast({
                             title: "Upload Failed",

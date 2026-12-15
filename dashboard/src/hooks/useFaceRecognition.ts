@@ -6,6 +6,7 @@ import {
   verifyFaceIdentity,
   detectFaceWithDetailsDownscaled,
   loadMediaPipeLandmarker,
+  calculateEAR,
   calculateMediaPipeEAR,
   getFaceAiGlobals,
   FACE_DESCRIPTOR_LENGTH,
@@ -138,11 +139,19 @@ export function useFaceRecognition({
   const isScanningActiveRef = useRef(false);
   const scanSessionIdRef = useRef(0);
   const finishScannerDurationRef = useRef<(() => number) | null>(null);
+  const hasForegroundPriorityRef = useRef(false);
+
+  const releaseForegroundPriority = useCallback(() => {
+    if (!hasForegroundPriorityRef.current) return;
+    hasForegroundPriorityRef.current = false;
+    biometricPreloadPriority.releaseForeground?.();
+  }, []);
 
   const finishScannerDuration = useCallback(() => {
     finishScannerDurationRef.current?.();
     finishScannerDurationRef.current = null;
-  }, []);
+    releaseForegroundPriority();
+  }, [releaseForegroundPriority]);
 
   const clearTimers = useCallback(() => {
     isScanningActiveRef.current = false;
@@ -153,7 +162,8 @@ export function useFaceRecognition({
       window.cancelAnimationFrame(scanLoopRef.current);
       scanLoopRef.current = null;
     }
-  }, []);
+    releaseForegroundPriority();
+  }, [releaseForegroundPriority]);
 
   const reset = useCallback(() => {
     clearTimers();
@@ -300,9 +310,11 @@ export function useFaceRecognition({
       }));
     }
 
-    const landmarker = await loadMediaPipeLandmarker();
+    const landmarker = isVerificationMode ? await loadMediaPipeLandmarker() : null;
     if (!sessionIsCurrent()) return;
-    console.log('[Face AI] MediaPipe Face Landmarker loaded:', landmarker ? 'Success' : 'Failed');
+    if (isVerificationMode) {
+      console.log('[Face AI] MediaPipe Face Landmarker loaded:', landmarker ? 'Success' : 'Failed');
+    }
 
     const scanDuration = isVerificationMode ? 30000 : activeDuration;
     const startTime = Date.now();
@@ -310,6 +322,7 @@ export function useFaceRecognition({
     // Priority 1: Throttle AI inferences to ~12.5 FPS (80ms interval) for responsive blink & alignment
     const INFERENCE_INTERVAL_MS = 80;
     const DESCRIPTOR_INTERVAL_MS = 350;
+    const ENROLLMENT_DESCRIPTOR_INTERVAL_MS = 250;
     const finishLiveness = biometricTelemetry.start(BIOMETRIC_TIMING_NAMES.liveness);
     const finishMatch = biometricTelemetry.start(BIOMETRIC_TIMING_NAMES.matchComplete);
     let livenessTimingCompleted = false;
@@ -432,11 +445,16 @@ export function useFaceRecognition({
 
           // Priority 3: Execute face-api descriptor extraction in parallel as soon as face is aligned
           // Stop running descriptor inference once faceMatchedRef is already satisfied
-          const canRunDescriptorMatching = !isVerificationMode || (
-            !faceMatchedRef.current
-            && (eyesOpenDetectedRef.current || livenessPassed)
-            && (now - lastDescriptorMatchTimeRef.current >= DESCRIPTOR_INTERVAL_MS)
-          );
+          const canRunDescriptorMatching = isVerificationMode
+            ? (
+              !faceMatchedRef.current
+              && (eyesOpenDetectedRef.current || livenessPassed)
+              && (now - lastDescriptorMatchTimeRef.current >= DESCRIPTOR_INTERVAL_MS)
+            )
+            : (
+              lastDescriptorMatchTimeRef.current === 0
+              || (now - lastDescriptorMatchTimeRef.current >= ENROLLMENT_DESCRIPTOR_INTERVAL_MS)
+            );
 
           let freshFaceData: FaceRecognitionData | null = null;
           let freshSampleId = 0;
@@ -588,7 +606,19 @@ export function useFaceRecognition({
               lastDistance: currentDistance !== null ? currentDistance : prev.lastDistance
             }));
           } else {
+            const enrollmentEar = calculateEAR(freshFaceData.leftEye, freshFaceData.rightEye);
+            mpEAR = enrollmentEar;
+            currentEarRef.current = enrollmentEar;
+            livenessPassed = enrollmentEar > 0.18;
+
+            setDebugInfo(prev => ({
+              ...prev,
+              eyesOpen: livenessPassed,
+              currentEAR: enrollmentEar,
+            }));
+
             if (livenessPassed) {
+              setLivenessPrompt('Face aligned! Capturing...');
               isScanningActiveRef.current = false;
               finishScannerDuration();
               setPhase('matched');
@@ -658,10 +688,11 @@ export function useFaceRecognition({
   }, [finishScannerDuration]);
 
   const start = useCallback(async () => {
-    biometricPreloadPriority.requestForeground();
     const sequenceStart = performance.now();
     console.log('[Face AI] start() triggered. Starting initialization sequence...');
     clearTimers();
+    biometricPreloadPriority.requestForeground();
+    hasForegroundPriorityRef.current = true;
     finishScannerDurationRef.current = biometricTelemetry.start(BIOMETRIC_TIMING_NAMES.scannerTotal);
     const sessionId = scanSessionIdRef.current;
     setResult(null);
@@ -706,10 +737,14 @@ export function useFaceRecognition({
       try {
         setLivenessPrompt('Preparing Face Recognition... ⚙️');
 
-        await Promise.all([
-          loadFaceModels(),
-          loadMediaPipeLandmarker()
-        ]);
+        if (isVerificationMode) {
+          await Promise.all([
+            loadFaceModels(),
+            loadMediaPipeLandmarker()
+          ]);
+        } else {
+          await loadFaceModels();
+        }
         if (!isCurrentScanSession(scanSessionIdRef.current, sessionId, isScanningActiveRef.current)) return;
 
         setLivenessPrompt('Initializing camera...');

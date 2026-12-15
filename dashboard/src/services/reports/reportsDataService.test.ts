@@ -3,11 +3,26 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   getAttendanceLogs: vi.fn(),
   getViolationsForReport: vi.fn(),
+  parcelQueryResult: { data: [] as unknown[], error: null as unknown },
 }));
 
 vi.mock('../attendance/attendanceService', () => ({ getAttendanceLogs: mocks.getAttendanceLogs }));
 vi.mock('../monitoring/monitoringService', () => ({ getViolationsForReport: mocks.getViolationsForReport }));
 vi.mock('../attendance/historicalAttendanceContext', () => ({ enrichAttendanceWithHistoricalZones: (logs: unknown[]) => Promise.resolve(logs) }));
+vi.mock('../../lib/supabaseClient', () => ({
+  supabase: {
+    from: vi.fn(() => {
+      const chain = {
+        select: vi.fn(() => chain),
+        gte: vi.fn(() => chain),
+        lte: vi.fn(() => chain),
+        eq: vi.fn(() => chain),
+        then: (resolve: (val: unknown) => void) => Promise.resolve(mocks.parcelQueryResult).then(resolve),
+      };
+      return chain;
+    }),
+  },
+}));
 
 import { loadReportsData } from './reportsDataService';
 

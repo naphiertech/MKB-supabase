@@ -50,7 +50,31 @@ describe('biometric asset delivery', () => {
     expect(faceAi).toContain('/models/face-api-0.22.2/');
     expect(existsSync(resolve(process.cwd(), 'public/models/face-api-0.22.2/ssd_mobilenetv1_model-shard1'))).toBe(true);
     expect(existsSync(vercelPath)).toBe(true);
-    expect(readFileSync(vercelPath, 'utf8')).toContain('max-age=31536000, immutable');
+    const vercelConfig = JSON.parse(readFileSync(vercelPath, 'utf8')) as {
+      headers: Array<{ source: string; headers: Array<{ key: string; value: string }> }>;
+    };
+    expect(vercelConfig.headers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          source: '/models/face-api-0.22.2/(.*)',
+          headers: expect.arrayContaining([
+            expect.objectContaining({ key: 'Cache-Control', value: 'public, max-age=31536000, immutable' }),
+          ]),
+        }),
+        expect.objectContaining({
+          source: '/models/mediapipe/(.*)',
+          headers: expect.arrayContaining([
+            expect.objectContaining({ key: 'Cache-Control', value: 'public, max-age=31536000, immutable' }),
+          ]),
+        }),
+        expect.objectContaining({
+          source: '/models/face-api.min.js',
+          headers: expect.arrayContaining([
+            expect.objectContaining({ key: 'Cache-Control', value: 'public, max-age=31536000, immutable' }),
+          ]),
+        }),
+      ]),
+    );
     expect(faceAi.toLowerCase()).not.toContain('tinyfacedetector');
   });
 });

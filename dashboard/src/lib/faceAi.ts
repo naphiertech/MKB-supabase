@@ -445,16 +445,30 @@ export async function loadMediaPipeLandmarker() {
       const vision = await FilesetResolver.forVisionTasks(
         resolveBundledAssetUrl(MEDIAPIPE_WASM_ASSET_PATH).replace(/\/$/, '')
       );
-      landmarkerInstance = await FaceLandmarker.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath: resolveBundledAssetUrl(MEDIAPIPE_FACE_LANDMARKER_ASSET_PATH),
-          delegate: "GPU"
-        },
-        runningMode: "VIDEO",
-        outputFaceBlendshapes: false,
-        outputFacialTransformationMatrixes: false
-      });
-       return landmarkerInstance;
+      const modelAssetPath = resolveBundledAssetUrl(MEDIAPIPE_FACE_LANDMARKER_ASSET_PATH);
+      try {
+        landmarkerInstance = await FaceLandmarker.createFromOptions(vision, {
+          baseOptions: {
+            modelAssetPath,
+            delegate: "GPU"
+          },
+          runningMode: "VIDEO",
+          outputFaceBlendshapes: false,
+          outputFacialTransformationMatrixes: false
+        });
+      } catch (gpuErr) {
+        console.warn('[Face AI] MediaPipe GPU delegate initialization failed, retrying with CPU:', gpuErr);
+        landmarkerInstance = await FaceLandmarker.createFromOptions(vision, {
+          baseOptions: {
+            modelAssetPath,
+            delegate: "CPU"
+          },
+          runningMode: "VIDEO",
+          outputFaceBlendshapes: false,
+          outputFacialTransformationMatrixes: false
+        });
+      }
+      return landmarkerInstance;
     } catch (err) {
       console.error('Failed to initialize MediaPipe FaceLandmarker:', err);
       landmarkerPromise = null;
@@ -615,12 +629,17 @@ export function preloadBiometrics({
       if (!canContinue()) return;
       await beforeStage?.('face_api_initialization');
       if (!canContinue()) return;
-      await loadFaceModels();
+      const faceModelsPromise = loadFaceModels();
 
-      if (!canContinue()) return;
       await beforeStage?.('mediapipe_initialization');
-      if (!canContinue()) return;
-      const landmarker = await loadMediaPipeLandmarker();
+      if (!canContinue()) {
+        await faceModelsPromise;
+        return;
+      }
+      const [, landmarker] = await Promise.all([
+        faceModelsPromise,
+        loadMediaPipeLandmarker(),
+      ]);
 
       // Warm up the models
       await warmUpModels(landmarker, { beforeStage, canContinue });

@@ -4,14 +4,17 @@ interface BiometricPreloadScheduleOptions {
 }
 
 export function createBiometricPreloadPriority() {
-  let foregroundRequested = false;
+  let foregroundCount = 0;
 
   return {
     requestForeground() {
-      foregroundRequested = true;
+      foregroundCount += 1;
+    },
+    releaseForeground() {
+      foregroundCount = Math.max(0, foregroundCount - 1);
     },
     canContinueBackground() {
-      return !foregroundRequested;
+      return foregroundCount === 0;
     },
   };
 }

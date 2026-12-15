@@ -37,7 +37,7 @@ export function FaceCaptureModal({
     if (phase === 'matched') {
       const targetPhoto = result?.snapshotUrl || seedAvatar;
       const descriptor = result?.descriptor || [];
-      const t = setTimeout(() => onCapture(targetPhoto, descriptor), 800);
+      const t = setTimeout(() => onCapture(targetPhoto, descriptor), 250);
       return () => clearTimeout(t);
     }
   }, [phase, result, seedAvatar, onCapture]);

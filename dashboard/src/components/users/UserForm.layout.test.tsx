@@ -206,11 +206,13 @@ describe('UserForm layout refinement', () => {
     expect(riderOptions).not.toContain('contractual');
   });
 
-  it('preloads biometric models in background when role is rider', () => {
+  it('preloads face-api models immediately on mount when role is rider without loading MediaPipe or waiting for idle', async () => {
+    faceAiMocks.ensureScriptsLoaded.mockClear();
+    faceAiMocks.loadFaceModels.mockClear();
     faceAiMocks.preloadBiometrics.mockClear();
     schedulerMocks.scheduleBiometricPreload.mockClear();
 
-    act(() => {
+    await act(async () => {
       root.render(
         <UserForm
           defaultRole="rider"
@@ -219,10 +221,14 @@ describe('UserForm layout refinement', () => {
           onClose={noop}
         />,
       );
+      await Promise.resolve();
+      await Promise.resolve();
     });
 
-    expect(schedulerMocks.scheduleBiometricPreload).toHaveBeenCalledTimes(1);
-    expect(faceAiMocks.preloadBiometrics).toHaveBeenCalledTimes(1);
+    expect(faceAiMocks.ensureScriptsLoaded).toHaveBeenCalledTimes(1);
+    expect(faceAiMocks.loadFaceModels).toHaveBeenCalledTimes(1);
+    expect(schedulerMocks.scheduleBiometricPreload).not.toHaveBeenCalled();
+    expect(faceAiMocks.preloadBiometrics).not.toHaveBeenCalled();
   });
 
   it('shows Biometric Processing Modal on image upload and rejects photos with no face or multiple faces without setting faceImage', async () => {

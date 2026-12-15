@@ -2293,6 +2293,7 @@ export type Database = {
           end_date: string
           hub_id: string
           id: string
+          proof_image_path: string | null
           reason: string
           request_key: string
           request_kind: Database["public"]["Enums"]["rider_absence_request_kind"]
@@ -2319,6 +2320,7 @@ export type Database = {
           end_date: string
           hub_id: string
           id?: string
+          proof_image_path?: string | null
           reason: string
           request_key?: string
           request_kind: Database["public"]["Enums"]["rider_absence_request_kind"]
@@ -2345,6 +2347,7 @@ export type Database = {
           end_date?: string
           hub_id?: string
           id?: string
+          proof_image_path?: string | null
           reason?: string
           request_key?: string
           request_kind?: Database["public"]["Enums"]["rider_absence_request_kind"]
@@ -3533,6 +3536,10 @@ export type Database = {
       }
     }
     Functions: {
+      attach_my_absence_request_proof: {
+        Args: { p_request_id: string; p_storage_path: string }
+        Returns: boolean
+      }
       attach_my_attendance_photo: {
         Args: {
           p_attendance_log_id: string

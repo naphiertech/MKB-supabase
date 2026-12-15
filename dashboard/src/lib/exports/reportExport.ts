@@ -6,6 +6,8 @@ import { getAttendanceLogs } from '../../services/attendance/attendanceService';
 import { getViolationsForReport } from '../../services/monitoring/monitoringService';
 import { getZones } from '../../services/geofencing/geofenceService';
 import { enrichAttendanceWithHistoricalZones } from '../../services/attendance/historicalAttendanceContext';
+import { getParcelHotspotRows } from '../../services/reports/reportsDataService';
+import { deriveRtsHotspots, type RtsHotspotRow } from '../reportsAnalytics';
 import { exportXLSXFile } from './excelHelper';
 import {
   buildExportFilename,
@@ -28,7 +30,8 @@ export type ReportTemplate =
 'weekly_attendance' |
 'violation_summary' |
 'zone_coverage' |
-'rider_performance';
+'rider_performance' |
+'rts_hotspots';
 
 export type ReportFormat = 'pdf' | 'csv' | 'xlsx';
 
@@ -47,6 +50,7 @@ export interface BuilderOptions {
 export interface GenerateOptions extends BuilderOptions {
   template: ReportTemplate;
   format: ReportFormat;
+  hubId?: string | null;
   includeAttendanceContext?: boolean;
 }
 
@@ -62,7 +66,8 @@ const TEMPLATE_TITLES: Record<ReportTemplate, string> = {
   weekly_attendance: 'Weekly Attendance',
   violation_summary: 'Violation Summary',
   zone_coverage: 'Zone Coverage',
-  rider_performance: 'Rider Performance'
+  rider_performance: 'Rider Performance',
+  rts_hotspots: 'RTS & Failed Delivery Hotspots'
 };
 
 // ------------ Builders ------------
@@ -90,8 +95,8 @@ export function buildWeeklyAttendance(opts: BuilderOptions, attendanceLogsList: 
     log.riderName,
     log.zoneName,
     log.date,
-    log.timeIn ?? '—',
-    log.timeOut ?? '—',
+    log.timeIn ?? 'â€”',
+    log.timeOut ?? 'â€”',
     log.hours,
     getPresentationStatus(log),
     getAttendanceContextLabel(log.contextCode) || ''
@@ -126,7 +131,7 @@ export function buildViolationSummary(
   const rows = filtered.map((v) => {
     const coords = Number.isFinite(v.lat) && Number.isFinite(v.lng)
       ? `${v.lat!.toFixed(4)}, ${v.lng!.toFixed(4)}`
-      : '—';
+      : 'â€”';
     const time = formatManilaDateTime(v.ts);
     return [
       v.riderName,
@@ -243,6 +248,8 @@ function buildReport(
       return buildZoneCoverage(opts, attendanceLogsList, zonesList, violationsList);
     case 'rider_performance':
       return buildRiderPerformance(opts, attendanceLogsList, violationsList);
+    case 'rts_hotspots':
+      return buildRtsHotspotsReport([]);
   }
 }
 
@@ -252,7 +259,7 @@ export function exportCSV(data: ReportData, filename: string) {
   downloadCsv([data.columns, ...data.rows], `${filename}.csv`);
 }
 
-const REPORT_XLSX_TEMPLATES: Record<ReportTemplate, XlsxTemplateKey> = {
+const REPORT_XLSX_TEMPLATES: Partial<Record<ReportTemplate, XlsxTemplateKey>> = {
   weekly_attendance: 'weeklyAttendance',
   violation_summary: 'violationSummary',
   zone_coverage: 'zoneCoverage',
@@ -275,9 +282,45 @@ const REPORT_DESCRIPTORS: Record<string, string> = {
   'Violation Summary': 'Geofence incident and resolution register',
   'Zone Coverage': 'Historical assignment Zone coverage overview',
   'Rider Performance': 'Rider attendance and compliance performance',
+  'RTS & Failed Delivery Hotspots': 'Zone and Hub failed/returned-to-seller parcel hotspots',
 };
 
+export function buildRtsHotspotsReport(hotspots: RtsHotspotRow[]): ReportData {
+  return {
+    title: TEMPLATE_TITLES.rts_hotspots,
+    columns: [
+      'Zone',
+      'Hub',
+      'Delivered',
+      'Failed',
+      'RTS / Returned',
+      'Total Issues',
+      'Issue Rate %',
+      'Risk Level',
+    ],
+    rows: hotspots.map(row => [
+      row.zoneName,
+      row.hubName,
+      row.delivered,
+      row.failed,
+      row.returned,
+      row.totalIssues,
+      `${row.issueRate}%`,
+      row.riskLevel === 'high' ? 'High Risk' : row.riskLevel === 'elevated' ? 'Elevated' : 'Normal',
+    ]),
+  };
+}
+
 function reportMetrics(data: ReportData): Array<{ label: string; value: string }> {
+  if (data.title === 'RTS & Failed Delivery Hotspots') {
+    const failedTotal = data.rows.reduce((sum, row) => sum + Number(row[3] || 0), 0);
+    const rtsTotal = data.rows.reduce((sum, row) => sum + Number(row[4] || 0), 0);
+    return [
+      { label: 'Zones Tracked', value: String(data.rows.length) },
+      { label: 'Failed Parcels', value: failedTotal.toLocaleString('en-PH') },
+      { label: 'RTS / Returned', value: rtsTotal.toLocaleString('en-PH') },
+    ];
+  }
   if (data.title === 'Violation Summary') {
     const resolved = data.rows.filter(row => row[4] === 'Y').length;
     return [
@@ -403,7 +446,17 @@ export async function generateReport(
     );
   }
 
-  // Fetch live lists from database dynamically
+  let data: ReportData;
+  if (opts.template === 'rts_hotspots') {
+    const scopeFilters = {
+      from: opts.from,
+      to: opts.to,
+      hubId: opts.hubId ?? null,
+      zoneId: opts.zoneIds[0] ?? 'all',
+    };
+    const parcelRows = await getParcelHotspotRows(scopeFilters);
+    data = buildRtsHotspotsReport(deriveRtsHotspots(parcelRows, scopeFilters));
+  } else {
   const [rawLogsData, zonesData, violationsData] = await Promise.all([
     getAttendanceLogs(
       { dateFrom: opts.from, dateTo: opts.to },
@@ -423,11 +476,13 @@ export async function generateReport(
   }
   const logsData = await enrichAttendanceWithHistoricalZones(reportLogs) as ReportAttendanceLog[];
 
-  const data = buildReport(opts.template, {
+  data = buildReport(opts.template, {
     from: opts.from,
     to: opts.to,
     zoneIds: opts.zoneIds
   }, logsData, zonesData, violationsData);
+
+  }
 
   if (data.rows.length === 0) {
     throw new ReportError('NO_DATA', 'No data matches the selected filters');

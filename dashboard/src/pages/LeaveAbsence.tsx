@@ -30,6 +30,7 @@ import {
   type RiderAbsenceRequestKind,
   type RiderAbsenceRequestStatus,
 } from '../services/workforce/riderAbsenceRequestService';
+import { getAbsenceProofSignedUrl } from '../services/workforce/absenceProofService';
 
 type StaffLeaveView = 'pending' | 'notices' | 'approved' | 'rejected' | 'history' | 'assessments';
 
@@ -86,6 +87,8 @@ export function LeaveAbsence() {
   const [selected, setSelected] = useState<RiderAbsenceRequest | null>(null);
   const [detail, setDetail] = useState<{ request: Record<string, unknown>; audit: Array<Record<string, unknown>> } | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [proofUrl, setProofUrl] = useState<string | null>(null);
+  const [proofLoading, setProofLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [decision, setDecision] = useState<'approved' | 'rejected' | 'cancelled' | null>(null);
   const [reason, setReason] = useState('');
@@ -146,12 +149,26 @@ export function LeaveAbsence() {
     const sequence = ++detailSequence.current;
     setSelected(request);
     setDetail(null);
+    setProofUrl(null);
+    setProofLoading(false);
     setDecision(null);
     setReason('');
     setDetailLoading(true);
     try {
       const nextDetail = await getRiderAbsenceRequestDetail(request.id);
-      if (sequence === detailSequence.current) setDetail(nextDetail);
+      if (sequence !== detailSequence.current) return;
+      setDetail(nextDetail);
+      const proofPath = typeof nextDetail.request.proof_image_path === 'string'
+        ? nextDetail.request.proof_image_path
+        : null;
+      if (proofPath) {
+        setProofLoading(true);
+        const signed = await getAbsenceProofSignedUrl(proofPath);
+        if (sequence === detailSequence.current) {
+          setProofUrl(signed);
+          setProofLoading(false);
+        }
+      }
     } catch (error) {
       if (sequence === detailSequence.current) appToast.error(error instanceof Error ? error.message : 'Unable to load request history.');
     } finally {
@@ -260,10 +277,10 @@ export function LeaveAbsence() {
         )}
       </section>
 
-      <Modal open={Boolean(selected)} onClose={() => !saving && setSelected(null)} title={selected ? `${requestLabel(selected.requestKind)} · ${selected.riderName}` : undefined} subtitle={selected ? `${formatRange(selected)} · ${selected.hubName}` : undefined} size="lg" dismissible={!saving}>
+      <Modal open={Boolean(selected)} onClose={() => { if (!saving) { setSelected(null); setProofUrl(null); setProofLoading(false); } }} title={selected ? `${requestLabel(selected.requestKind)} · ${selected.riderName}` : undefined} subtitle={selected ? `${formatRange(selected)} · ${selected.hubName}` : undefined} size="lg" dismissible={!saving}>
         {selected && <div className="space-y-4">
           {detailLoading ? <StatePanel loading compact title="Loading request history" /> : <>
-            <div className="rounded-xl border border-border bg-panel-bg/45 p-4 text-sm"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold text-foreground">{statusLabel(selected)}</span><StatusBadge tone={statusTone(selected.status)} dot>Revision {selected.revision}</StatusBadge></div><p className="mt-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Private reason</p><p className="mt-1 whitespace-pre-wrap text-sm text-foreground">{selected.reason || 'No reason returned.'}</p>{selected.reviewReason && <p className="mt-3 text-xs text-muted-foreground"><span className="font-semibold">Review note:</span> {selected.reviewReason}</p>}</div>
+            <div className="rounded-xl border border-border bg-panel-bg/45 p-4 text-sm"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold text-foreground">{statusLabel(selected)}</span><StatusBadge tone={statusTone(selected.status)} dot>Revision {selected.revision}</StatusBadge></div><p className="mt-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Private reason</p><p className="mt-1 whitespace-pre-wrap text-sm text-foreground">{selected.reason || 'No reason returned.'}</p>{selected.reviewReason && <p className="mt-3 text-xs text-muted-foreground"><span className="font-semibold">Review note:</span> {selected.reviewReason}</p>}<div className="mt-3 border-t border-border/60 pt-3"><p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Supporting proof</p>{proofLoading ? <p className="mt-1.5 text-xs text-muted-foreground">Loading proof photo…</p> : proofUrl ? <a href={proofUrl} target="_blank" rel="noreferrer" className="mt-2 inline-flex flex-col gap-1.5 rounded-lg border border-border bg-white p-2 hover:border-primary/40"><img src={proofUrl} alt={`${selected.riderName} supporting proof`} className="max-h-48 w-auto rounded object-contain" /><span className="text-[11px] font-semibold text-primary">Open full image</span></a> : <p className="mt-1 text-xs text-muted-foreground">No proof image attached.</p>}</div></div>
             {selected.status === 'pending' && <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-4"><p className="text-xs font-semibold text-blue-950">Review decision</p><p className="mt-1 text-xs text-blue-900">A reason is required and will be stored in immutable request history.</p><textarea value={reason} onChange={(event) => setReason(event.target.value)} className="ui-textarea mt-3 min-h-24 w-full bg-white" placeholder="Explain the approval or rejection decision." disabled={saving || !isOnline} /><div className="mt-3 flex flex-wrap justify-end gap-2"><button type="button" onClick={() => { setDecision('rejected'); void saveDecision('rejected'); }} disabled={saving || !isOnline} className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 disabled:opacity-50"><X className="h-3.5 w-3.5" aria-hidden="true" /> Reject</button><button type="button" onClick={() => { setDecision('approved'); void saveDecision('approved'); }} disabled={saving || !isOnline} className="ui-button-primary inline-flex items-center gap-1.5 disabled:opacity-50"><Check className="h-3.5 w-3.5" aria-hidden="true" /> Approve</button></div></div>}
             {selected.status === 'approved' && <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4"><p className="text-xs font-semibold text-amber-950">Cancel approved request</p><textarea value={reason} onChange={(event) => setReason(event.target.value)} className="ui-textarea mt-3 min-h-20 w-full bg-white" placeholder="Explain why the approved request is being cancelled." disabled={saving || !isOnline} /><div className="mt-3 flex justify-end"><button type="button" onClick={() => { setDecision('cancelled'); void saveDecision('cancelled'); }} disabled={saving || !isOnline} className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 disabled:opacity-50">{saving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />} Cancel approved request</button></div></div>}
             <div><div className="flex items-center gap-2"><History className="h-4 w-4 text-primary" aria-hidden="true" /><h3 className="text-sm font-semibold text-foreground">Immutable history</h3></div><div className="mt-2 space-y-2">{(detail?.audit ?? []).map((event) => <div key={String(event.id)} className="rounded-lg border border-border px-3 py-2 text-xs"><div className="flex flex-wrap justify-between gap-2"><span className="font-semibold capitalize text-foreground">{String(event.action)}</span><span className="text-muted-foreground">Revision {String(event.revision)} · {event.created_at ? new Date(String(event.created_at)).toLocaleString('en-PH') : '—'}</span></div><p className="mt-1 text-muted-foreground">{String(event.reason)}</p>{Boolean(event.actor_name) && <p className="mt-1 text-[11px] text-muted-foreground">Actor: {String(event.actor_name)}</p>}</div>)}</div></div>

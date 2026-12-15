@@ -6,6 +6,31 @@ export type AttendanceAnalyticsLog = AttendanceLog & {
   contextCode?: AttendanceContextCode | null;
 };
 
+export interface ParcelReportRow {
+  date: string;
+  riderId: string;
+  zoneId: string;
+  zoneName: string;
+  hubId?: string | null;
+  hubName?: string | null;
+  delivered: number;
+  failed: number;
+  returned: number;
+}
+
+export interface RtsHotspotRow {
+  zoneId: string;
+  zoneName: string;
+  hubName: string;
+  delivered: number;
+  failed: number;
+  returned: number;
+  totalIssues: number;
+  totalAttempted: number;
+  issueRate: number;
+  riskLevel: 'high' | 'elevated' | 'normal';
+}
+
 export interface ReportsFilters {
   from: string;
   to: string;
@@ -18,6 +43,7 @@ export interface ReportsAnalyticsInput {
   previousLogs: AttendanceAnalyticsLog[];
   currentViolations: ViolationEvent[];
   previousViolations: ViolationEvent[];
+  currentParcels?: ParcelReportRow[];
   filters: ReportsFilters;
 }
 
@@ -60,10 +86,12 @@ export interface ReportsAnalytics {
     violations: number;
   }>;
   violationByZone: Array<{ zoneName: string; violations: number }>;
+  rtsHotspots: RtsHotspotRow[];
   insights: {
     attendance: string;
     topZone: string;
     geofenceHotspot: string;
+    rtsHotspot: string;
     riderAttention: string;
     attentionRiderCount: number;
   };
@@ -243,6 +271,73 @@ function countAttentionRiders(logs: AttendanceAnalyticsLog[]): number {
   }).length;
 }
 
+export function deriveRtsHotspots(
+  parcels: ParcelReportRow[],
+  filters: ReportsFilters,
+): RtsHotspotRow[] {
+  const scoped = parcels.filter(parcel => (
+    parcel.date >= filters.from
+    && parcel.date <= filters.to
+    && recordMatchesScope(parcel, filters)
+  ));
+
+  const byZone = new Map<string, {
+    zoneId: string;
+    zoneName: string;
+    hubNames: Set<string>;
+    delivered: number;
+    failed: number;
+    returned: number;
+  }>();
+
+  scoped.forEach(parcel => {
+    const zoneId = parcel.zoneId || 'unassigned';
+    const zoneName = parcel.zoneName || 'Unassigned Zone';
+    const current = byZone.get(zoneId) ?? {
+      zoneId,
+      zoneName,
+      hubNames: new Set<string>(),
+      delivered: 0,
+      failed: 0,
+      returned: 0,
+    };
+    if (parcel.hubName) current.hubNames.add(parcel.hubName);
+    current.delivered += Math.max(0, parcel.delivered);
+    current.failed += Math.max(0, parcel.failed);
+    current.returned += Math.max(0, parcel.returned);
+    byZone.set(zoneId, current);
+  });
+
+  return [...byZone.values()]
+    .map(entry => {
+      const totalIssues = entry.failed + entry.returned;
+      const totalAttempted = entry.delivered + totalIssues;
+      const issueRate = totalAttempted > 0 ? roundOne((totalIssues / totalAttempted) * 100) : 0;
+      const riskLevel: RtsHotspotRow['riskLevel'] = issueRate >= 5 || totalIssues >= 20
+        ? 'high'
+        : issueRate >= 2.5 || totalIssues >= 8
+          ? 'elevated'
+          : 'normal';
+      const hubName = entry.hubNames.size > 0
+        ? [...entry.hubNames].sort().join(', ')
+        : 'All Hubs';
+
+      return {
+        zoneId: entry.zoneId,
+        zoneName: entry.zoneName,
+        hubName,
+        delivered: entry.delivered,
+        failed: entry.failed,
+        returned: entry.returned,
+        totalIssues,
+        totalAttempted,
+        issueRate,
+        riskLevel,
+      };
+    })
+    .sort((a, b) => b.totalIssues - a.totalIssues || b.issueRate - a.issueRate || a.zoneName.localeCompare(b.zoneName));
+}
+
 export function deriveReportsAnalytics(input: ReportsAnalyticsInput): ReportsAnalytics {
   const currentLogs = filterLogs(input.currentLogs, input.filters);
   const currentViolations = filterViolations(input.currentViolations, input.filters);
@@ -254,9 +349,11 @@ export function deriveReportsAnalytics(input: ReportsAnalyticsInput): ReportsAna
   const previousRate = attendanceRate(previousLogs);
   const zoneCoverage = deriveZoneCoverage(currentLogs, currentViolations);
   const violationByZone = deriveViolationByZone(currentViolations);
+  const rtsHotspots = deriveRtsHotspots(input.currentParcels ?? [], input.filters);
   const attentionRiderCount = countAttentionRiders(currentLogs);
   const topZone = zoneCoverage.find(zone => zone.ridersReporting > 0);
   const hotspot = violationByZone[0];
+  const topRtsHotspot = rtsHotspots.find(item => item.totalIssues > 0);
   const hotspotShare = hotspot && currentViolations.length
     ? roundOne(hotspot.violations / currentViolations.length * 100)
     : null;
@@ -283,6 +380,7 @@ export function deriveReportsAnalytics(input: ReportsAnalyticsInput): ReportsAna
     riderPerformance: deriveRiderPerformance(currentLogs, currentViolations),
     zoneCoverage,
     violationByZone,
+    rtsHotspots,
     insights: {
       attendance: currentRate == null
         ? 'No attendance records match the selected period and scope.'
@@ -293,6 +391,9 @@ export function deriveReportsAnalytics(input: ReportsAnalyticsInput): ReportsAna
       geofenceHotspot: hotspot && hotspotShare != null
         ? `${hotspot.zoneName} accounted for ${hotspotShare}% of recorded violations.`
         : 'No geofence violations were recorded for this period.',
+      rtsHotspot: topRtsHotspot
+        ? `${topRtsHotspot.zoneName} (${topRtsHotspot.hubName}) recorded the most delivery issues: ${topRtsHotspot.failed} failed and ${topRtsHotspot.returned} RTS (${topRtsHotspot.issueRate}% issue rate).`
+        : 'No failed or returned-to-seller parcels were recorded for this period.',
       riderAttention: attentionRiderCount === 0
         ? 'No Riders require late-attendance attention for this period.'
         : `${attentionRiderCount} Rider${attentionRiderCount === 1 ? '' : 's'} require${attentionRiderCount === 1 ? 's' : ''} attention after consecutive late attendance records.`,

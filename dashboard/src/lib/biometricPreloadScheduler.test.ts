@@ -68,11 +68,15 @@ describe('mobile-friendly biometric preload scheduling', () => {
     cancel();
   });
 
-  it('lets a foreground Time In or Time Out request stop optional background stages', () => {
+  it('lets a foreground Time In or Time Out request stop optional background stages and resume after release', () => {
     const priority = createBiometricPreloadPriority();
 
     expect(priority.canContinueBackground()).toBe(true);
     priority.requestForeground();
     expect(priority.canContinueBackground()).toBe(false);
+    priority.releaseForeground();
+    expect(priority.canContinueBackground()).toBe(true);
+    priority.releaseForeground();
+    expect(priority.canContinueBackground()).toBe(true);
   });
 });

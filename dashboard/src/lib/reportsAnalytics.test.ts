@@ -248,4 +248,84 @@ describe('Reports period and dataset integrity', () => {
     expect(result.attendanceBreakdown.dayOff).toBe(1);
     expect(result.metrics.attendanceRate).toBe(66.7);
   });
+
+  it('aggregates failed and returned (RTS) parcels by Zone and Hub with ranked hotspot insights', async () => {
+    const { deriveReportsAnalytics, deriveRtsHotspots } = await import('./reportsAnalytics');
+    const parcels = [
+      {
+        date: '2026-08-02',
+        riderId: 'r1',
+        zoneId: 'zone-b',
+        zoneName: 'Zone B - Ayala',
+        hubId: 'hub-1',
+        hubName: 'Main Hub',
+        delivered: 90,
+        failed: 6,
+        returned: 4,
+      },
+      {
+        date: '2026-08-03',
+        riderId: 'r2',
+        zoneId: 'zone-b',
+        zoneName: 'Zone B - Ayala',
+        hubId: 'hub-1',
+        hubName: 'Main Hub',
+        delivered: 88,
+        failed: 8,
+        returned: 4,
+      },
+      {
+        date: '2026-08-02',
+        riderId: 'r3',
+        zoneId: 'zone-a',
+        zoneName: 'Zone A - Tetuan',
+        hubId: 'hub-2',
+        hubName: 'East Hub',
+        delivered: 196,
+        failed: 3,
+        returned: 1,
+      },
+      {
+        date: '2026-07-20',
+        riderId: 'r3',
+        zoneId: 'zone-a',
+        zoneName: 'Zone A - Tetuan',
+        hubId: 'hub-2',
+        hubName: 'East Hub',
+        delivered: 50,
+        failed: 50,
+        returned: 50,
+      },
+    ];
+
+    const hotspots = deriveRtsHotspots(parcels, filters);
+    expect(hotspots).toHaveLength(2);
+    expect(hotspots[0]).toEqual({
+      zoneId: 'zone-b',
+      zoneName: 'Zone B - Ayala',
+      hubName: 'Main Hub',
+      delivered: 178,
+      failed: 14,
+      returned: 8,
+      totalIssues: 22,
+      totalAttempted: 200,
+      issueRate: 11,
+      riskLevel: 'high',
+    });
+    expect(hotspots[1].zoneId).toBe('zone-a');
+    expect(hotspots[1].issueRate).toBe(2);
+    expect(hotspots[1].riskLevel).toBe('normal');
+
+    const analytics = deriveReportsAnalytics({
+      currentLogs: [],
+      previousLogs: [],
+      currentViolations: [],
+      previousViolations: [],
+      currentParcels: parcels,
+      filters,
+    });
+    expect(analytics.rtsHotspots).toEqual(hotspots);
+    expect(analytics.insights.rtsHotspot).toContain('Zone B - Ayala (Main Hub)');
+    expect(analytics.insights.rtsHotspot).toContain('14 failed and 8 RTS (11% issue rate)');
+  });
 });

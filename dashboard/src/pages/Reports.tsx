@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon, AlertTriangle, Award, CheckCircle2, Clock, Loader2, MapPin,
-  RefreshCw, RotateCcw, Sparkles, TrendingDown, TrendingUp, Users,
+  RefreshCw, RotateCcw, Sparkles, TrendingDown, TrendingUp, Users, PackageX,
 } from 'lucide-react';
 import {
   AttendanceDistributionChart, AttendanceRateChart, RiderPerformanceChart,
-  ViolationsByZoneChart, ZoneCoverageChart,
+  ViolationsByZoneChart, ZoneCoverageChart, RtsHotspotsByZoneChart,
 } from '../components/reports/Charts';
 import { ChartsGridSkeleton } from '../components/reports/ReportsSkeleton';
 import { useHub } from '../context/HubContext';
@@ -19,7 +19,7 @@ import { loadReportsData } from '../services/reports/reportsDataService';
 import { useAttendanceContextVersion } from '../hooks/useAttendanceContextVersion';
 import { useAuth } from '../hooks/useAuth';
 
-type CategoryTab = 'weekly_attendance' | 'violation_summary' | 'zone_coverage' | 'rider_performance';
+type CategoryTab = 'weekly_attendance' | 'violation_summary' | 'zone_coverage' | 'rider_performance' | 'rts_hotspots';
 type DatePreset = '7d' | '14d' | '30d' | 'custom';
 
 function daysAgo(days: number): string {
@@ -132,6 +132,7 @@ export function Reports() {
           format,
           from: dateFrom,
           to: dateTo,
+          hubId: selectedHubId,
           zoneIds: selectedZone === 'all' ? [] : [selectedZone],
           includeAttendanceContext: session?.role === 'admin' || session?.role === 'hr',
         });
@@ -178,6 +179,7 @@ export function Reports() {
             {([
               ['weekly_attendance', 'Attendance', CheckCircle2], ['violation_summary', 'Violations & Safety', AlertOctagon],
               ['zone_coverage', 'Zone Analytics', MapPin], ['rider_performance', 'Rider Performance', Award],
+              ['rts_hotspots', 'RTS & Failed', PackageX],
             ] as const).map(([id, label, Icon]) => <button key={id} type="button" onClick={() => setActiveTab(id)} className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all ${activeTab === id ? 'bg-primary text-white shadow-2xs' : 'border border-border bg-panel-bg text-muted-foreground hover:bg-white hover:text-foreground'}`}><Icon className="h-3.5 w-3.5" />{label}</button>)}
           </div>
           <button type="button" disabled={!modified} onClick={resetFilters} className={`flex items-center gap-1.5 text-xs font-semibold ${modified ? 'cursor-pointer text-primary hover:text-primary-hover' : 'cursor-not-allowed text-muted-foreground opacity-40'}`}><RotateCcw className="h-3.5 w-3.5" />Reset Filters</button>
@@ -199,10 +201,10 @@ export function Reports() {
       </div>
 
       {isLoading ? <ChartsGridSkeleton /> : dataError ? <div className="flex min-h-[260px] flex-col items-center justify-center rounded-xl border border-red-200 bg-red-50 p-5 text-center"><AlertTriangle className="mb-2 h-7 w-7 text-red-600" /><p className="text-sm font-semibold text-red-800">Reports data unavailable</p><p className="mt-1 text-xs text-red-700">{dataError}</p><button type="button" onClick={() => setRefreshKey(key => key + 1)} className="mt-4 inline-flex items-center gap-2 rounded-lg border border-red-300 bg-white px-3 py-2 text-xs font-semibold text-red-700"><RefreshCw className="h-3.5 w-3.5" />Retry</button></div> : analytics ? <>
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3"><div className="lg:col-span-2">{activeTab === 'weekly_attendance' && <AttendanceRateChart data={analytics.attendanceTrend} />}{activeTab === 'violation_summary' && <ViolationsByZoneChart data={analytics.violationByZone} />}{activeTab === 'zone_coverage' && <ZoneCoverageChart data={analytics.zoneCoverage} />}{activeTab === 'rider_performance' && <RiderPerformanceChart data={analytics.riderPerformance} />}</div><AttendanceDistributionChart data={analytics.attendanceBreakdown} /></div>
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3"><div className="lg:col-span-2">{activeTab === 'weekly_attendance' && <AttendanceRateChart data={analytics.attendanceTrend} />}{activeTab === 'violation_summary' && <ViolationsByZoneChart data={analytics.violationByZone} />}{activeTab === 'zone_coverage' && <ZoneCoverageChart data={analytics.zoneCoverage} />}{activeTab === 'rider_performance' && <RiderPerformanceChart data={analytics.riderPerformance} />}{activeTab === 'rts_hotspots' && <RtsHotspotsByZoneChart data={analytics.rtsHotspots} />}</div><AttendanceDistributionChart data={analytics.attendanceBreakdown} /></div>
         <div className="space-y-4 rounded-xl border border-border bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between border-b border-border/60 pb-3"><div className="flex items-center gap-2"><div className="flex h-7 w-7 items-center justify-center rounded-lg border border-primary/30 bg-accent"><Sparkles className="h-4 w-4 text-primary" /></div><div><h3 className="text-sm font-bold text-foreground">Operational Insights</h3><p className="font-mono text-[11px] text-muted-foreground">Deterministic summaries from the filtered records above</p></div></div><span className="rounded-full border border-primary/20 bg-accent px-2.5 py-1 font-mono text-[11px] font-semibold text-accent-foreground">Automated Summary</span></div>
-          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-4"><Insight title="Attendance" icon={TrendingUp} tone="text-emerald-700">{analytics.insights.attendance}</Insight><Insight title="Top Zone" icon={MapPin} tone="text-primary">{analytics.insights.topZone}</Insight><Insight title="Violation Hotspot" icon={AlertTriangle} tone="text-red-600">{analytics.insights.geofenceHotspot}</Insight><Insight title="Rider Attention" icon={Users} tone="text-blue-600">{analytics.insights.riderAttention}</Insight></div>
+          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-5"><Insight title="Attendance" icon={TrendingUp} tone="text-emerald-700">{analytics.insights.attendance}</Insight><Insight title="Top Zone" icon={MapPin} tone="text-primary">{analytics.insights.topZone}</Insight><Insight title="Violation Hotspot" icon={AlertTriangle} tone="text-red-600">{analytics.insights.geofenceHotspot}</Insight><Insight title="RTS / Failed Hotspot" icon={PackageX} tone="text-amber-700">{analytics.insights.rtsHotspot}</Insight><Insight title="Rider Attention" icon={Users} tone="text-blue-600">{analytics.insights.riderAttention}</Insight></div>
         </div>
       </> : null}
 

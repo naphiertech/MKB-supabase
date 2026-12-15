@@ -207,4 +207,32 @@ describe('biometric model lifecycle', () => {
       descriptor: validDesc,
     });
   });
+
+  it('falls back to CPU MediaPipe delegate if GPU delegate initialization throws', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const forVisionTasks = vi.fn().mockResolvedValue({ wasmLoaderPath: 'local' });
+    const cpuLandmarker = { close: vi.fn(), detectForVideo: vi.fn() };
+    const createFromOptions = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('WebGL unavailable'))
+      .mockResolvedValueOnce(cpuLandmarker);
+
+    vi.doMock('@mediapipe/tasks-vision', () => ({
+      FilesetResolver: { forVisionTasks },
+      FaceLandmarker: { createFromOptions },
+    }));
+
+    try {
+      const module = await import('./faceAi');
+      const instance = await module.loadMediaPipeLandmarker();
+
+      expect(instance).toBe(cpuLandmarker);
+      expect(createFromOptions).toHaveBeenCalledTimes(2);
+      expect(createFromOptions.mock.calls[0]?.[1]?.baseOptions?.delegate).toBe('GPU');
+      expect(createFromOptions.mock.calls[1]?.[1]?.baseOptions?.delegate).toBe('CPU');
+    } finally {
+      vi.doUnmock('@mediapipe/tasks-vision');
+      warnSpy.mockRestore();
+    }
+  });
 });

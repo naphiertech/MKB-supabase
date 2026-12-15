@@ -3,7 +3,7 @@ import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
-import { Award, CalendarX, Clock, ShieldCheck } from 'lucide-react';
+import { Award, CalendarX, Clock, PackageX, ShieldCheck } from 'lucide-react';
 import type { ReportsAnalytics } from '../../lib/reportsAnalytics';
 
 const tooltipStyle = {
@@ -122,6 +122,87 @@ export function RiderPerformanceChart({ data }: { data: ReportsAnalytics['riderP
         {chartData.length === 0 ? <Empty icon={Award} title="No Rider Records" detail="No Rider attendance records match the selected period and scope." /> : ready ? (
           <ResponsiveContainer width="100%" height={240}><BarChart layout="vertical" data={chartData} margin={{ top: 10, right: 20, left: 20, bottom: 0 }}><CartesianGrid stroke="#EFEAE2" strokeDasharray="3 3" horizontal={false} /><XAxis type="number" tick={axisTick} stroke="#EFEAE2" unit="h" /><YAxis type="category" dataKey="rider" tick={{ fontSize: 10, fill: '#1A1410' }} stroke="#EFEAE2" width={100} /><Tooltip contentStyle={tooltipStyle} formatter={(value: number) => [`${value} hrs`, 'Logged Shift Hours']} cursor={{ fill: '#FFF1E0' }} /><Bar dataKey="hours" fill="#10B981" radius={[0, 6, 6, 0]} animationDuration={700} /></BarChart></ResponsiveContainer>
         ) : null}
+      </div>
+    </ChartCard>
+  );
+}
+
+export function RtsHotspotsByZoneChart({ data }: { data: ReportsAnalytics['rtsHotspots'] }) {
+  const ready = useChartReady();
+  const withIssues = data.filter(row => row.totalIssues > 0);
+  const chartData = (withIssues.length > 0 ? withIssues : data).slice(0, 8).map(row => ({
+    zone: row.zoneName,
+    failed: row.failed,
+    returned: row.returned,
+  }));
+
+  return (
+    <ChartCard
+      title="RTS & Failed Delivery Hotspots by Zone & Hub"
+      subtitle="Aggregated failed deliveries and returned-to-seller (RTS) parcels per assigned Zone"
+      tone="red"
+    >
+      <div className="space-y-4">
+        <div className="h-[220px] w-full">
+          <p className="sr-only">
+            {chartData.map(item => `${item.zone}: ${item.failed} failed, ${item.returned} RTS`).join('; ')}
+          </p>
+          {data.length === 0 ? (
+            <Empty icon={PackageX} title="No Failed or RTS Parcels" detail="No parcel delivery issues match the selected period and scope." />
+          ) : ready ? (
+            <ResponsiveContainer width="100%" height={220}>
+              <BarChart data={chartData} margin={{ top: 10, right: 12, left: -15, bottom: 0 }}>
+                <CartesianGrid stroke="#EFEAE2" strokeDasharray="3 3" vertical={false} />
+                <XAxis dataKey="zone" tick={axisTick} stroke="#EFEAE2" interval={0} />
+                <YAxis tick={axisTick} stroke="#EFEAE2" allowDecimals={false} />
+                <Tooltip contentStyle={tooltipStyle} cursor={{ fill: '#FFF1E0' }} />
+                <Bar dataKey="failed" name="Failed" stackId="issues" fill="#F59E0B" radius={[0, 0, 0, 0]} animationDuration={700} />
+                <Bar dataKey="returned" name="RTS / Returned" stackId="issues" fill="#EF4444" radius={[6, 6, 0, 0]} animationDuration={700} />
+              </BarChart>
+            </ResponsiveContainer>
+          ) : null}
+        </div>
+
+        {data.length > 0 && (
+          <div className="overflow-x-auto rounded-lg border border-border">
+            <table className="w-full text-xs">
+              <thead className="bg-panel-bg text-[10px] uppercase tracking-wider text-muted-foreground border-b border-border">
+                <tr>
+                  <th className="py-2 px-3 text-left font-semibold">Zone</th>
+                  <th className="py-2 px-3 text-left font-semibold">Hub</th>
+                  <th className="py-2 px-3 text-right font-semibold">Delivered</th>
+                  <th className="py-2 px-3 text-right font-semibold">Failed</th>
+                  <th className="py-2 px-3 text-right font-semibold">RTS</th>
+                  <th className="py-2 px-3 text-right font-semibold">Issue Rate</th>
+                  <th className="py-2 px-3 text-right font-semibold">Risk</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/70">
+                {data.map(row => (
+                  <tr key={row.zoneId} className="hover:bg-panel-bg/60">
+                    <td className="py-2 px-3 font-medium text-foreground">{row.zoneName}</td>
+                    <td className="py-2 px-3 text-muted-foreground">{row.hubName}</td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums">{row.delivered.toLocaleString('en-PH')}</td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums text-amber-700 font-semibold">{row.failed}</td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums text-rose-700 font-semibold">{row.returned}</td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums">{row.issueRate}%</td>
+                    <td className="py-2 px-3 text-right">
+                      <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold border ${
+                        row.riskLevel === 'high'
+                          ? 'bg-red-50 text-red-700 border-red-200'
+                          : row.riskLevel === 'elevated'
+                            ? 'bg-amber-50 text-amber-700 border-amber-200'
+                            : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      }`}>
+                        {row.riskLevel === 'high' ? 'High Risk' : row.riskLevel === 'elevated' ? 'Elevated' : 'Normal'}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     </ChartCard>
   );
