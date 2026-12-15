@@ -97,7 +97,13 @@ export function projectNotificationFeed(
     return true;
   });
 
-  const unexpired = roleFiltered.filter((n) => !isExpiredTrash(n.deleted_at));
+  const unexpired = roleFiltered
+    .filter((n) => !isExpiredTrash(n.deleted_at))
+    .sort((a, b) => {
+      const aTime = Date.parse(a.created_at);
+      const bTime = Date.parse(b.created_at);
+      return (Number.isFinite(bTime) ? bTime : 0) - (Number.isFinite(aTime) ? aTime : 0);
+    });
   const active = unexpired.filter((n) => !n.deleted_at && !n.archived_at);
   const unread = active.filter((n) => !n.read);
   const read = active.filter((n) => n.read);
@@ -299,6 +305,7 @@ export async function getNotificationsForUser(options: {
       // Fetches all notifications (active, archived, and unexpired trash) for Notification Center full views
       query = query
         .or(`deleted_at.is.null,deleted_at.gte.${thirtyDaysAgoIso}`)
+        .order('created_at', { ascending: false });
       break;
 
     case 'all':

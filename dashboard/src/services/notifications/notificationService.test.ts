@@ -99,6 +99,25 @@ describe('notificationService lifecycle and retention', () => {
       expect(mockQuery.not).toHaveBeenCalledWith('deleted_at', 'is', null);
       expect(mockQuery.gte).toHaveBeenCalled();
     });
+
+    it('orders "any" tab notifications newest-first by created_at descending', async () => {
+      const mockQuery: any = {
+        select: vi.fn().mockReturnThis(),
+        order: vi.fn().mockReturnThis(),
+        limit: vi.fn().mockReturnThis(),
+        or: vi.fn().mockReturnThis(),
+        contains: vi.fn().mockReturnThis(),
+      };
+      mockQuery.contains.mockResolvedValue({ data: [], error: null });
+      vi.mocked(supabase.from).mockReturnValue(mockQuery);
+
+      await getNotificationsForUser({
+        userRole: 'admin',
+        tab: 'any',
+      });
+
+      expect(mockQuery.order).toHaveBeenCalledWith('created_at', { ascending: false });
+    });
   });
 
   describe('bulk actions', () => {
@@ -230,6 +249,18 @@ describe('notificationService lifecycle and retention', () => {
       const payrollFeed = projectNotificationFeed(records, { role: 'payroll' });
       expect(payrollFeed.active.map(n => n.id)).toEqual(['3']);
       expect(payrollFeed.counts.unread).toBe(1);
+    });
+
+    it('sorts active and unread projections newest-first regardless of input order', () => {
+      const records: NotificationRecord[] = [
+        makeRecord({ id: 'old', created_at: '2026-12-14T08:00:00Z', read: false }),
+        makeRecord({ id: 'newest', created_at: '2026-12-15T19:43:00Z', read: false }),
+        makeRecord({ id: 'mid', created_at: '2026-12-14T15:30:00Z', read: true }),
+      ];
+
+      const projected = projectNotificationFeed(records);
+      expect(projected.active.map(n => n.id)).toEqual(['newest', 'mid', 'old']);
+      expect(projected.unread.map(n => n.id)).toEqual(['newest', 'old']);
     });
   });
 });
