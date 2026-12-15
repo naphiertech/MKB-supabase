@@ -88,13 +88,20 @@ function MapController({
 }) {
   const map = useMap();
   const prevZoneRef = useRef(activeZoneId);
+  const lastFocusedRiderRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!focusRiderId) return;
+    if (!focusRiderId) {
+      lastFocusedRiderRef.current = null;
+      return;
+    }
+    if (lastFocusedRiderRef.current === focusRiderId) return;
     const r = riders.find((x) => x.id === focusRiderId);
     // ponytail: preserve current map viewport if rider has no recorded location history (0,0)
     if (r && hasRiderCoords(r)) {
-      map.flyTo([r.lat, r.lng], 16, {
+      lastFocusedRiderRef.current = focusRiderId;
+      const currentZoom = typeof map.getZoom === 'function' ? map.getZoom() : 16;
+      map.flyTo([r.lat, r.lng], Math.max(currentZoom, 16), {
         duration: 0.9
       });
     }

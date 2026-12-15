@@ -21,10 +21,13 @@ import { Modal } from '../components/common/Modal';
 import { pushToast } from '../hooks/useToast';
 import { createLiveMonitoringManualFlag, phoneHref } from '../services/monitoring/liveMonitoringActions';
 import {
+  formatManilaDateKey,
+  getAvailableRouteDatesForRider,
   getRouteForRider,
   computeRouteStats,
   RoutePoint,
   RouteStats,
+  type RouteTrailDateOption,
 } from '../services/monitoring/routeService';
 import {
   deriveMonitoringState,
@@ -66,6 +69,20 @@ const BUCKET_META: Record<RiderTrackingBucket, { ring: string; badge: string; la
   },
 };
 
+function formatRouteDateOption(option: RouteTrailDateOption, todayKey: string | null): string {
+  const parsed = new Date(`${option.date}T00:00:00+08:00`);
+  const dateLabel = Number.isFinite(parsed.getTime())
+    ? new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Manila',
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      }).format(parsed)
+    : option.date;
+  const todaySuffix = todayKey === option.date ? ' (Today)' : '';
+  return `${dateLabel}${todaySuffix} · ${option.pointCount} pts`;
+}
+
 export function LiveMonitoring({ onlineUserIds = [] }: LiveMonitoringProps) {
   const { riders, violations } = useRealtimeLocation();
   const [collapsed, setCollapsed] = useState(
@@ -78,6 +95,8 @@ export function LiveMonitoring({ onlineUserIds = [] }: LiveMonitoringProps) {
 
   const [selectedRiderRoute, setSelectedRiderRoute] = useState<RoutePoint[]>([]);
   const [selectedRiderStats, setSelectedRiderStats] = useState<RouteStats | null>(null);
+  const [availableRouteDates, setAvailableRouteDates] = useState<RouteTrailDateOption[]>([]);
+  const [selectedRouteDate, setSelectedRouteDate] = useState<string | null>(null);
   const [routeDrawerOpen, setRouteDrawerOpen] = useState(false);
   const [routeLoading, setRouteLoading] = useState(false);
   const [isRouteFullscreen, setIsRouteFullscreen] = useState(false);
@@ -117,6 +136,8 @@ export function LiveMonitoring({ onlineUserIds = [] }: LiveMonitoringProps) {
       setIsRouteFullscreen(false);
       setSelectedRiderRoute([]);
       setSelectedRiderStats(null);
+      setAvailableRouteDates([]);
+      setSelectedRouteDate(null);
     }
     setFocusRiderId(riderId);
   };
@@ -124,18 +145,39 @@ export function LiveMonitoring({ onlineUserIds = [] }: LiveMonitoringProps) {
   const handleOpenRouteTrail = async (riderId: string) => {
     setRouteLoading(true);
     try {
-      const points = await getRouteForRider(riderId);
-      if (points.length <= 1) {
+      const dates = await getAvailableRouteDatesForRider(riderId, 30);
+      if (dates.length === 0) {
+        setAvailableRouteDates([]);
+        setSelectedRouteDate(null);
         setSelectedRiderRoute([]);
         setSelectedRiderStats(null);
         setRouteDrawerOpen(false);
         pushToast({
           title: 'No route trail',
-          description: 'No route points recorded for this rider today.',
+          description: 'No recorded route trails found for this rider in the last 30 days.',
           tone: 'info',
         });
         return;
       }
+
+      const latestDate = dates[0].date;
+      const points = await getRouteForRider(riderId, latestDate);
+      if (points.length <= 1) {
+        setAvailableRouteDates([]);
+        setSelectedRouteDate(null);
+        setSelectedRiderRoute([]);
+        setSelectedRiderStats(null);
+        setRouteDrawerOpen(false);
+        pushToast({
+          title: 'No route trail',
+          description: 'No recorded route trails found for this rider in the last 30 days.',
+          tone: 'info',
+        });
+        return;
+      }
+
+      setAvailableRouteDates(dates);
+      setSelectedRouteDate(latestDate);
       setSelectedRiderRoute(points);
       setSelectedRiderStats(computeRouteStats(points));
       setRouteDrawerOpen(true);
@@ -143,6 +185,33 @@ export function LiveMonitoring({ onlineUserIds = [] }: LiveMonitoringProps) {
       pushToast({
         title: 'Route unavailable',
         description: error instanceof Error ? error.message : 'Could not load route trail.',
+        tone: 'error',
+      });
+    } finally {
+      setRouteLoading(false);
+    }
+  };
+
+  const handleChangeRouteDate = async (nextDate: string) => {
+    if (!focused || !nextDate || nextDate === selectedRouteDate) return;
+    setRouteLoading(true);
+    try {
+      const points = await getRouteForRider(focused.id, nextDate);
+      if (points.length <= 1) {
+        pushToast({
+          title: 'No route trail',
+          description: `No route points recorded for ${nextDate}.`,
+          tone: 'info',
+        });
+        return;
+      }
+      setSelectedRouteDate(nextDate);
+      setSelectedRiderRoute(points);
+      setSelectedRiderStats(computeRouteStats(points));
+    } catch (error: unknown) {
+      pushToast({
+        title: 'Route unavailable',
+        description: error instanceof Error ? error.message : 'Could not load route trail for selected date.',
         tone: 'error',
       });
     } finally {
@@ -491,10 +560,27 @@ export function LiveMonitoring({ onlineUserIds = [] }: LiveMonitoringProps) {
                   isRouteFullscreen ? 'flex-1' : ''
                 }`}
               >
-                <div className="flex items-center justify-between mb-3 shrink-0">
-                  <h3 className="text-sm font-semibold text-foreground">
-                    Rider Route Trail — Today
-                  </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h3 className="text-sm font-semibold text-foreground">
+                      Rider Route Trail
+                    </h3>
+                    {availableRouteDates.length > 0 && (
+                      <select
+                        aria-label="Select route trail date"
+                        value={selectedRouteDate ?? availableRouteDates[0].date}
+                        disabled={routeLoading}
+                        onChange={(event) => void handleChangeRouteDate(event.target.value)}
+                        className="h-7 rounded-md border border-border bg-panel-bg px-2 font-mono text-xs font-medium text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:opacity-60 cursor-pointer"
+                      >
+                        {availableRouteDates.map((option) => (
+                          <option key={option.date} value={option.date}>
+                            {formatRouteDateOption(option, formatManilaDateKey(new Date(now)))}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
                   <div className="flex items-center gap-4">
                     <button
                       type="button"
@@ -517,6 +603,7 @@ export function LiveMonitoring({ onlineUserIds = [] }: LiveMonitoringProps) {
                 </div>
                 <div className="flex-1 min-h-0 relative flex flex-col">
                   <RouteTrailMap
+                    key={selectedRouteDate ?? 'route'}
                     points={selectedRiderRoute}
                     stats={selectedRiderStats}
                     riderName={focused?.name ?? ''}

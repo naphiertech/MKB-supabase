@@ -13,6 +13,11 @@ export interface RouteStats {
   currentTime: string;
 }
 
+export interface RouteTrailDateOption {
+  date: string;
+  pointCount: number;
+}
+
 interface DbRiderLocationRow {
   lat: number;
   lng: number;
@@ -20,18 +25,65 @@ interface DbRiderLocationRow {
   recorded_at: string;
 }
 
+const ROUTE_PAGE_SIZE = 1000;
+const MAX_ROUTE_LOOKBACK_PAGES = 10;
+
+export function formatManilaDateKey(value: string | Date): string | null {
+  const parsed = value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(parsed.getTime())) return null;
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(parsed);
+}
+
+export async function getAvailableRouteDatesForRider(
+  riderId: string,
+  lookbackDays = 30,
+): Promise<RouteTrailDateOption[]> {
+  if (!riderId) return [];
+  const sinceIso = new Date(Date.now() - lookbackDays * 24 * 60 * 60 * 1000).toISOString();
+  const countsByDate = new Map<string, number>();
+
+  for (let page = 0; page < MAX_ROUTE_LOOKBACK_PAGES; page += 1) {
+    const from = page * ROUTE_PAGE_SIZE;
+    const to = from + ROUTE_PAGE_SIZE - 1;
+    const { data, error } = await supabase
+      .from('rider_locations')
+      .select('recorded_at')
+      .eq('rider_id', riderId)
+      .gte('recorded_at', sinceIso)
+      .order('recorded_at', { ascending: false })
+      .range(from, to);
+
+    if (error) {
+      console.error('Error fetching available route dates:', error);
+      throw error;
+    }
+
+    const rows = (data || []) as Array<{ recorded_at: string }>;
+    for (const row of rows) {
+      const dateKey = formatManilaDateKey(row.recorded_at);
+      if (!dateKey) continue;
+      countsByDate.set(dateKey, (countsByDate.get(dateKey) ?? 0) + 1);
+    }
+
+    if (rows.length < ROUTE_PAGE_SIZE) break;
+  }
+
+  return Array.from(countsByDate.entries())
+    .filter(([, pointCount]) => pointCount >= 2)
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([date, pointCount]) => ({ date, pointCount }));
+}
+
 export const getRouteForRider = async (
   riderId: string,
   date?: string
 ): Promise<RoutePoint[]> => {
-  const getLocalDateString = (d: Date = new Date()) => {
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  };
-
-  const targetDate = date ?? getLocalDateString();
+  const targetDate = date ?? (formatManilaDateKey(new Date()) || new Date().toISOString().slice(0, 10));
 
   const { data, error } = await supabase
     .from('rider_locations')

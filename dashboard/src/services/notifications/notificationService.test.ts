@@ -205,7 +205,7 @@ describe('notificationService lifecycle and retention', () => {
       message: 'Message',
       read: false,
       target_roles: ['admin', 'rider'],
-      created_at: new Date().toISOString(),
+      created_at: '2026-12-15T12:00:00.000Z',
       sender_id: null,
       recipient_id: null,
       rider_id: null,

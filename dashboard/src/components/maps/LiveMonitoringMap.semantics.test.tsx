@@ -7,6 +7,13 @@ import { LiveMonitoringMap } from './LiveMonitoringMap';
 import { buildRiderIcon } from './RiderMarker';
 import type { Rider } from '../../services/types';
 
+const mapMocks = vi.hoisted(() => ({
+  flyTo: vi.fn(),
+  getZoom: vi.fn(() => 14),
+  fitBounds: vi.fn(),
+  invalidateSize: vi.fn(),
+}));
+
 // Mock Leaflet and React-Leaflet
 vi.mock('react-leaflet', () => ({
   MapContainer: React.forwardRef<HTMLDivElement, { children: React.ReactNode }>(({ children }, ref) => (
@@ -17,10 +24,12 @@ vi.mock('react-leaflet', () => ({
   Popup: ({ children }: { children: React.ReactNode }) => <div data-testid="popup">{children}</div>,
   ZoomControl: () => <div data-testid="zoom-control" />,
   useMap: () => ({
-    flyTo: vi.fn(),
+    flyTo: mapMocks.flyTo,
+    getZoom: mapMocks.getZoom,
+    fitBounds: mapMocks.fitBounds,
     getContainer: () => null,
-    invalidateSize: vi.fn()
-  })
+    invalidateSize: mapMocks.invalidateSize,
+  }),
 }));
 
 vi.mock('./GeofenceCircle', () => ({
@@ -32,6 +41,8 @@ describe('LiveMonitoringMap semantics and telemetry freshness', () => {
   let root: Root;
 
   beforeEach(() => {
+    vi.clearAllMocks();
+    mapMocks.getZoom.mockReturnValue(14);
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -115,5 +126,58 @@ describe('LiveMonitoringMap semantics and telemetry freshness', () => {
 
     const pill = container.querySelector('.map-tracking-pill');
     expect(pill?.textContent).toMatch(/Tracking 1 rider · Map refreshed \ds ago/);
+  });
+
+  it('preserves deeper user zoom on rider click and skips re-flying during background rider updates', () => {
+    mapMocks.getZoom.mockReturnValue(18);
+    act(() => {
+      root.render(
+        <LiveMonitoringMap
+          riders={[freshRider, staleRider]}
+          zones={[]}
+          focusRiderId={freshRider.id}
+          onlineUserIds={[]}
+        />
+      );
+    });
+
+    expect(mapMocks.flyTo).toHaveBeenCalledTimes(1);
+    expect(mapMocks.flyTo).toHaveBeenLastCalledWith(
+      [freshRider.lat, freshRider.lng],
+      18,
+      { duration: 0.9 },
+    );
+
+    // Simulated live telemetry update while same rider remains focused
+    act(() => {
+      root.render(
+        <LiveMonitoringMap
+          riders={[{ ...freshRider, speed: 30 }, staleRider]}
+          zones={[]}
+          focusRiderId={freshRider.id}
+          onlineUserIds={[]}
+        />
+      );
+    });
+    expect(mapMocks.flyTo).toHaveBeenCalledTimes(1);
+
+    // Selecting another rider when zoomed out (13) zooms cleanly in to 16
+    mapMocks.getZoom.mockReturnValue(13);
+    act(() => {
+      root.render(
+        <LiveMonitoringMap
+          riders={[freshRider, staleRider]}
+          zones={[]}
+          focusRiderId={staleRider.id}
+          onlineUserIds={[]}
+        />
+      );
+    });
+    expect(mapMocks.flyTo).toHaveBeenCalledTimes(2);
+    expect(mapMocks.flyTo).toHaveBeenLastCalledWith(
+      [staleRider.lat, staleRider.lng],
+      16,
+      { duration: 0.9 },
+    );
   });
 });
