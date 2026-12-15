@@ -62,6 +62,8 @@ export interface AttendanceLog {
   completionStatus?: AttendanceCompletionStatus;
   source: 'face-scan' | 'manual' | 'system';
   faceScanUrl?: string;
+  timeInPhotoPath?: string | null;
+  timeOutPhotoPath?: string | null;
   lat?: number;
   lng?: number;
   notes?: string | null;

@@ -74,6 +74,8 @@ interface DbAttendanceViewRow {
   lng: number | null;
   hr_status: string | null;
   completion_status: string | null;
+  time_in_photo_path?: string | null;
+  time_out_photo_path?: string | null;
 }
 
 function parseCutoffSeconds(cutoff: number | string = 17): number {
@@ -183,6 +185,8 @@ export async function getAttendanceLogs(filters?: {
             ? 'active'
             : 'absent',
       source: (row.source || 'face-scan') as 'face-scan' | 'manual',
+      timeInPhotoPath: row.time_in_photo_path ?? null,
+      timeOutPhotoPath: row.time_out_photo_path ?? null,
       notes: row.notes || undefined,
       lat: row.lat || 0,
       lng: row.lng || 0,

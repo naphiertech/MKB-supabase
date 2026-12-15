@@ -170,7 +170,9 @@ export type Database = {
           source: Database["public"]["Enums"]["attendance_source"]
           status: Database["public"]["Enums"]["attendance_status"] | null
           time_in: string | null
+          time_in_photo_path: string | null
           time_out: string | null
+          time_out_photo_path: string | null
           updated_at: string
         }
         Insert: {
@@ -184,7 +186,9 @@ export type Database = {
           source?: Database["public"]["Enums"]["attendance_source"]
           status?: Database["public"]["Enums"]["attendance_status"] | null
           time_in?: string | null
+          time_in_photo_path?: string | null
           time_out?: string | null
+          time_out_photo_path?: string | null
           updated_at?: string
         }
         Update: {
@@ -198,7 +202,9 @@ export type Database = {
           source?: Database["public"]["Enums"]["attendance_source"]
           status?: Database["public"]["Enums"]["attendance_status"] | null
           time_in?: string | null
+          time_in_photo_path?: string | null
           time_out?: string | null
+          time_out_photo_path?: string | null
           updated_at?: string
         }
         Relationships: [
@@ -3429,7 +3435,9 @@ export type Database = {
           rider_name: string | null
           source: Database["public"]["Enums"]["attendance_source"] | null
           time_in: string | null
+          time_in_photo_path: string | null
           time_out: string | null
+          time_out_photo_path: string | null
           zone_id: string | null
           zone_name: string | null
         }
@@ -3525,6 +3533,14 @@ export type Database = {
       }
     }
     Functions: {
+      attach_my_attendance_photo: {
+        Args: {
+          p_attendance_log_id: string
+          p_event_type: string
+          p_storage_path: string
+        }
+        Returns: boolean
+      }
       cancel_approved_rider_absence_request: {
         Args: { p_expected_revision: number; p_reason: string; p_request_id: string }
         Returns: string

@@ -1,4 +1,4 @@
-import { useMemo, useState, Fragment } from 'react';
+import { useEffect, useMemo, useState, Fragment } from 'react';
 import {
   ArrowUpDown,
   ChevronDown,
@@ -21,7 +21,12 @@ import {
   FileEdit,
   History
 } from 'lucide-react';
-import { getAttendanceContextLabel, type AttendanceContextLog } from '../../services/attendance/attendanceContextService';
+import {
+  getAttendanceContextLabel,
+  getPresentationCompletionState,
+  type AttendanceContextLog,
+} from '../../services/attendance/attendanceContextService';
+import { getAttendanceCaptureSignedUrls } from '../../services/attendance/attendancePhotoService';
 import type { AttendanceLog } from '../../services/types';
 import { getLocalDateString, getAttendancePresenceDisplay } from '../../services/attendance/attendanceService';
 import { StatusPill, PunctualityPill } from './StatusPill';
@@ -158,7 +163,56 @@ export function AttendanceTable({ logs, onCorrect, onViewHistory }: AttendanceTa
   const [sortKey, setSortKey] = useState<SortKey>('date');
   const [sortAsc, setSortAsc] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [selectedPhoto, setSelectedPhoto] = useState<{ url: string; name: string } | null>(null);
+  const [captureUrlsByRow, setCaptureUrlsByRow] = useState<
+    Record<string, { timeInUrl: string | null; timeOutUrl: string | null; loading: boolean }>
+  >({});
+  const [selectedPhoto, setSelectedPhoto] = useState<{
+    name: string;
+    date: string;
+    timeIn: string | null;
+    timeOut: string | null;
+    timeInUrl: string;
+    timeInIsLive: boolean;
+    timeOutUrl: string | null;
+    timeOutMissingLabel: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const activeLog = logs.find((l) => (l.id || `context-${l.riderId}-${l.date}`) === expanded);
+    if (!activeLog) return;
+    if (!activeLog.timeInPhotoPath && !activeLog.timeOutPhotoPath) return;
+
+    let active = true;
+    const rowKey = expanded;
+    setCaptureUrlsByRow((prev) => ({
+      ...prev,
+      [rowKey]: {
+        timeInUrl: prev[rowKey]?.timeInUrl ?? null,
+        timeOutUrl: prev[rowKey]?.timeOutUrl ?? null,
+        loading: true,
+      },
+    }));
+
+    void getAttendanceCaptureSignedUrls({
+      timeInPath: activeLog.timeInPhotoPath,
+      timeOutPath: activeLog.timeOutPhotoPath,
+    }).then((resolved) => {
+      if (!active) return;
+      setCaptureUrlsByRow((prev) => ({
+        ...prev,
+        [rowKey]: {
+          timeInUrl: resolved.timeInUrl,
+          timeOutUrl: resolved.timeOutUrl,
+          loading: false,
+        },
+      }));
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [expanded, logs]);
 
   const sorted = useMemo(() => {
     const arr = [...logs];
@@ -388,29 +442,97 @@ export function AttendanceTable({ logs, onCorrect, onViewHistory }: AttendanceTa
                                 </span>
                               </div>
 
-                              <div className="flex items-start gap-3 mb-3">
-                                {/* Face Scan Photo Thumbnail */}
-                                {l.timeIn ? (
-                                  <div
-                                    onClick={() =>
-                                      setSelectedPhoto({
-                                        url: l.riderAvatar,
-                                        name: l.riderName
-                                      })
-                                    }
-                                    className="w-16 h-16 rounded-xl border border-border overflow-hidden bg-panel-bg shrink-0 relative group cursor-pointer shadow-2xs"
-                                  >
-                                    <img
-                                      src={l.riderAvatar}
-                                      alt="Attendance profile"
-                                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-                                    />
-                                    <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-[10px] font-medium">
-                                      View
+                              <div className="space-y-3 mb-3">
+                                {/* Side-by-side Time In & Time Out Capture Thumbnails */}
+                                {l.timeIn ? (() => {
+                                  const captureState = captureUrlsByRow[rowKey];
+                                  const liveInUrl = captureState?.timeInUrl ?? null;
+                                  const liveOutUrl = captureState?.timeOutUrl ?? null;
+                                  const displayInUrl = liveInUrl || l.riderAvatar;
+                                  const timeOutMissingLabel = l.timeOut
+                                    ? 'No Time Out photo captured'
+                                    : getPresentationCompletionState(l) === 'missing_time_out'
+                                      ? 'Missing Time Out'
+                                      : 'Awaiting Time Out';
+                                  const openModal = () =>
+                                    setSelectedPhoto({
+                                      name: l.riderName,
+                                      date: l.date,
+                                      timeIn: l.timeIn,
+                                      timeOut: l.timeOut,
+                                      timeInUrl: displayInUrl,
+                                      timeInIsLive: Boolean(liveInUrl),
+                                      timeOutUrl: liveOutUrl,
+                                      timeOutMissingLabel,
+                                    });
+
+                                  return (
+                                    <div className="grid grid-cols-2 gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={openModal}
+                                        className="group relative flex flex-col overflow-hidden rounded-xl border border-border bg-panel-bg text-left shadow-2xs transition hover:border-primary/40 cursor-pointer"
+                                      >
+                                        <div className="relative h-20 w-full overflow-hidden bg-panel-bg">
+                                          <img
+                                            src={displayInUrl}
+                                            alt={`${l.riderName} Time In verification`}
+                                            className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                                          />
+                                          <span
+                                            className={`absolute left-1.5 top-1.5 rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                                              liveInUrl
+                                                ? 'bg-emerald-600/90 text-white'
+                                                : 'bg-slate-800/75 text-white'
+                                            }`}
+                                          >
+                                            {liveInUrl ? 'Live' : 'Enrolled'}
+                                          </span>
+                                          <div className="absolute inset-0 bg-black/25 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-[10px] font-semibold">
+                                            View
+                                          </div>
+                                        </div>
+                                        <div className="flex items-center justify-between px-2 py-1 text-[10px] font-mono text-foreground bg-white border-t border-border/60">
+                                          <span className="font-sans font-semibold text-muted-foreground">Time In</span>
+                                          <span>{l.timeIn}</span>
+                                        </div>
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={openModal}
+                                        className="group relative flex flex-col overflow-hidden rounded-xl border border-border bg-panel-bg text-left shadow-2xs transition hover:border-primary/40 cursor-pointer"
+                                      >
+                                        <div className="relative h-20 w-full overflow-hidden bg-panel-bg flex items-center justify-center">
+                                          {liveOutUrl ? (
+                                            <>
+                                              <img
+                                                src={liveOutUrl}
+                                                alt={`${l.riderName} Time Out verification`}
+                                                className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                                              />
+                                              <span className="absolute left-1.5 top-1.5 rounded bg-emerald-600/90 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                                                Live
+                                              </span>
+                                              <div className="absolute inset-0 bg-black/25 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-[10px] font-semibold">
+                                                View
+                                              </div>
+                                            </>
+                                          ) : (
+                                            <span className="px-2 text-center text-[10px] font-medium text-muted-foreground">
+                                              {captureState?.loading && l.timeOutPhotoPath ? 'Loading…' : timeOutMissingLabel}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="flex items-center justify-between px-2 py-1 text-[10px] font-mono text-foreground bg-white border-t border-border/60">
+                                          <span className="font-sans font-semibold text-muted-foreground">Time Out</span>
+                                          <span>{l.timeOut || '—'}</span>
+                                        </div>
+                                      </button>
                                     </div>
-                                  </div>
-                                ) : (
-                                  <div className="w-16 h-16 rounded-xl border border-dashed border-border bg-panel-bg shrink-0 flex items-center justify-center text-center text-[10px] font-semibold text-muted-foreground px-2">
+                                  );
+                                })() : (
+                                  <div className="h-16 rounded-xl border border-dashed border-border bg-panel-bg flex items-center justify-center text-center text-[10px] font-semibold text-muted-foreground px-2">
                                     No clock evidence
                                   </div>
                                 )}
@@ -632,22 +754,85 @@ export function AttendanceTable({ logs, onCorrect, onViewHistory }: AttendanceTa
 
       {/* Face Scan Lightbox Modal */}
       {selectedPhoto && (
-        <div className="fixed inset-0 z-[1300] flex items-center justify-center bg-black/60 p-4 animate-in fade-in duration-200">
-          <div className="relative max-w-sm w-full bg-white rounded-2xl overflow-hidden shadow-2xl p-4 animate-in zoom-in-95 duration-200">
+        <div
+          className="fixed inset-0 z-[1300] flex items-center justify-center bg-black/60 p-4 animate-in fade-in duration-200"
+          onClick={() => setSelectedPhoto(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Clock-In and Clock-Out Face Verification"
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-2xl w-full bg-white rounded-2xl overflow-hidden shadow-2xl p-4 sm:p-5 animate-in zoom-in-95 duration-200"
+          >
             <div className="flex justify-between items-center pb-3 border-b border-border">
               <div>
-                <div className="text-xs font-bold text-foreground">Clock-In Face Verification</div>
-                <div className="text-[11px] text-muted-foreground">{selectedPhoto.name}</div>
+                <div className="text-sm font-bold text-foreground">Shift Face Verification</div>
+                <div className="text-[11px] text-muted-foreground font-mono">
+                  {selectedPhoto.name} · {selectedPhoto.date}
+                </div>
               </div>
               <button
+                type="button"
+                aria-label="Close face verification modal"
                 onClick={() => setSelectedPhoto(null)}
                 className="text-muted-foreground hover:text-foreground p-1 rounded-md hover:bg-panel-bg cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="mt-4 flex justify-center bg-panel-bg rounded-xl overflow-hidden border border-border">
-              <img src={selectedPhoto.url} alt="Face Scan Preview" className="max-h-[300px] w-auto object-contain" />
+            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="flex flex-col rounded-xl border border-border bg-panel-bg overflow-hidden">
+                <div className="flex items-center justify-between px-3 py-2 bg-white border-b border-border text-xs">
+                  <span className="font-semibold text-foreground">Time In Photo</span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                      selectedPhoto.timeInIsLive
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-slate-100 text-slate-600 border border-slate-200'
+                    }`}
+                  >
+                    {selectedPhoto.timeInIsLive ? 'Live capture' : 'Enrolled photo'}
+                  </span>
+                </div>
+                <div className="flex h-64 items-center justify-center bg-panel-bg p-2">
+                  <img
+                    src={selectedPhoto.timeInUrl}
+                    alt={`${selectedPhoto.name} Time In Face Verification`}
+                    className="max-h-full w-auto rounded-lg object-contain"
+                  />
+                </div>
+                <div className="px-3 py-1.5 bg-white border-t border-border text-[11px] font-mono text-muted-foreground">
+                  Time In: {selectedPhoto.timeIn || '—'}
+                </div>
+              </div>
+
+              <div className="flex flex-col rounded-xl border border-border bg-panel-bg overflow-hidden">
+                <div className="flex items-center justify-between px-3 py-2 bg-white border-b border-border text-xs">
+                  <span className="font-semibold text-foreground">Time Out Photo</span>
+                  {selectedPhoto.timeOutUrl && (
+                    <span className="rounded-full px-2 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      Live capture
+                    </span>
+                  )}
+                </div>
+                <div className="flex h-64 items-center justify-center bg-panel-bg p-2">
+                  {selectedPhoto.timeOutUrl ? (
+                    <img
+                      src={selectedPhoto.timeOutUrl}
+                      alt={`${selectedPhoto.name} Time Out Face Verification`}
+                      className="max-h-full w-auto rounded-lg object-contain"
+                    />
+                  ) : (
+                    <div className="text-center px-4 text-xs text-muted-foreground">
+                      {selectedPhoto.timeOutMissingLabel}
+                    </div>
+                  )}
+                </div>
+                <div className="px-3 py-1.5 bg-white border-t border-border text-[11px] font-mono text-muted-foreground">
+                  Time Out: {selectedPhoto.timeOut || '—'}
+                </div>
+              </div>
             </div>
           </div>
         </div>

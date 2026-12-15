@@ -4,6 +4,7 @@ import { triggerSuccessHaptic } from '../../lib/nativeHaptics';
 import { startForegroundDutyTracking, stopForegroundDutyTracking } from '../../lib/foregroundTracking';
 import { updateCachedAttendanceState } from '../riders/riderCacheService';
 import { recordTimeIn, recordTimeOut } from './attendanceService';
+import { uploadAttendanceCapturePhoto } from './attendancePhotoService';
 import { logRiderLocation, updateRiderStatus } from '../monitoring/monitoringService';
 import { getLocalDateString, nowHHMM } from '../../pages/rider-dashboard/riderDashboardModel';
 
@@ -25,6 +26,7 @@ export interface ExecuteShiftTransitionInput {
   inZone: boolean | null;
   capturedAt?: string | number | Date;
   timeInClose?: string | number;
+  snapshotUrl?: string;
   reload: () => Promise<void>;
 }
 
@@ -56,6 +58,7 @@ export async function executeShiftTransition(
     inZone,
     capturedAt,
     timeInClose,
+    snapshotUrl,
     reload,
   } = input;
 
@@ -85,6 +88,15 @@ export async function executeShiftTransition(
 
     if (!newLog) {
       throw new Error('Database clock-in failed. Please try again.');
+    }
+
+    if (newLog.id && !newLog.id.startsWith('offline-') && snapshotUrl) {
+      void uploadAttendanceCapturePhoto({
+        riderId,
+        attendanceLogId: newLog.id,
+        eventType: 'time_in',
+        snapshotDataUrl: snapshotUrl,
+      });
     }
 
     const finishStatusPersistence = biometricTelemetry.start(
@@ -161,6 +173,15 @@ export async function executeShiftTransition(
 
     if (!success) {
       throw new Error('Database clock-out failed. Please try again.');
+    }
+
+    if (activeLogId && !activeLogId.startsWith('offline-') && snapshotUrl) {
+      void uploadAttendanceCapturePhoto({
+        riderId,
+        attendanceLogId: activeLogId,
+        eventType: 'time_out',
+        snapshotDataUrl: snapshotUrl,
+      });
     }
 
     const finishStatusPersistence = biometricTelemetry.start(

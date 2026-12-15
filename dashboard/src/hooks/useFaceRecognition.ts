@@ -13,6 +13,7 @@ import {
   type FaceRecognitionData
 } from '../lib/faceAi';
 import { getCachedDescriptor, setCachedDescriptor } from '../lib/descriptorCache';
+import { captureCompressedFaceSnapshot } from '../lib/attendancePhotoCapture';
 import {
   BIOMETRIC_TIMING_NAMES,
   biometricTelemetry,
@@ -321,6 +322,8 @@ export function useFaceRecognition({
       setProgress(1.0);
       setLivenessPrompt('Verify complete!');
 
+      const snapshotUrl = captureCompressedFaceSnapshot(videoRef.current) ?? undefined;
+
       if (canvasEl) {
         const ctx = canvasEl.getContext('2d');
         ctx?.clearRect(0, 0, canvasEl.width, canvasEl.height);
@@ -329,7 +332,8 @@ export function useFaceRecognition({
       setResult({
         matched: true,
         confidence,
-        capturedAt: Date.now()
+        capturedAt: Date.now(),
+        snapshotUrl,
       });
     };
 

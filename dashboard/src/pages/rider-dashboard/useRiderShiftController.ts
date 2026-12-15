@@ -602,6 +602,7 @@ export function useRiderShiftController({
       inZone: inZoneRef.current,
       capturedAt: result.capturedAt,
       timeInClose: clockWindowsRef.current.timeInClose,
+      snapshotUrl: result.snapshotUrl,
       reload,
     }).then(({ stamp }) => {
       finishUserPerceivedTimingRef.current?.();

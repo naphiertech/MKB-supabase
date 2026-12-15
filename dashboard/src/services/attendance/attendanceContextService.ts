@@ -94,6 +94,8 @@ export interface AttendanceContextLog {
   riderName: string;
   riderAvatar: string;
   faceScanUrl?: string;
+  timeInPhotoPath?: string | null;
+  timeOutPhotoPath?: string | null;
   riderCode: string;
   date: string;
   timeIn: string | null;
@@ -244,6 +246,8 @@ export function mergeAttendanceContextDetails(
       ...row,
       riderAvatar: detail.riderAvatar || row.riderAvatar,
       source: row.source || detail.source,
+      timeInPhotoPath: detail.timeInPhotoPath ?? row.timeInPhotoPath ?? null,
+      timeOutPhotoPath: detail.timeOutPhotoPath ?? row.timeOutPhotoPath ?? null,
       lat: detail.lat ?? row.lat,
       lng: detail.lng ?? row.lng,
       events: detail.events,
